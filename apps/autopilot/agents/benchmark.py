@@ -13,7 +13,7 @@ PROTOCOL = (f"同一数据划分（campaign 固定的 split 文件）；吞吐�
 
 def noise(evidence) -> dict | None:
     """Spread of the objective and of throughput across the valid baseline seeds."""
-    trials = [t for t in evidence.valid("baseline")]
+    trials = [t for t in evidence.valid("baseline") if evidence.is_baseline(t)]
     values = [evidence.objective(t) for t in trials]
     if len(values) < 2:
         return None

@@ -59,7 +59,7 @@ class OnnxPredictor:
       raise ValueError("the ONNX image input must have positive batch and spatial sizes")
     self.model_type = str(model_type)
 
-  def predict(self, rgb: np.ndarray) -> np.ndarray:
+  def prepare_input(self, rgb: np.ndarray) -> np.ndarray:
     if rgb.ndim != 3 or rgb.shape[2] != 3 or min(rgb.shape[:2]) < 1:
       raise ValueError("expected a non-empty HxWx3 RGB image")
     if self.roi_crop is not None:
@@ -70,6 +70,10 @@ class OnnxPredictor:
     x = np.transpose(x, (2, 0, 1))[np.newaxis, ...]
     if self.batch_size > 1:
       x = np.repeat(x, self.batch_size, axis=0)
+    return x
+
+  def predict(self, rgb: np.ndarray) -> np.ndarray:
+    x = self.prepare_input(rgb)
     out = np.asarray(self.session.run(None, {self.input_name: x})[0])
     if self.batch_size > 1:
       if out.ndim == 0 or out.shape[0] != self.batch_size:

@@ -219,6 +219,7 @@ def save_split(
     kind: str = "random",
     meta: dict | None = None,
     source_paths: Sequence[str | Path] | None = None,
+    source_indices: Sequence[int] | None = None,
 ) -> Path:
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -234,6 +235,11 @@ def save_split(
         if len(source_paths) != source_count:
             raise ValueError("source_paths must match the split source_count")
         payload["source_order_hash"] = _source_order_hash(source_paths)
+    if source_indices is not None:
+        if source_paths is None:
+            raise ValueError("source_indices require source_paths to identify the sampled rows")
+        payload["source_indices"] = list(source_indices)
+        _validate_source_indices(payload["source_indices"], source_count)
     handle = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=out.parent, prefix=".split-",
                                          suffix=".tmp", delete=False)
     temporary = Path(handle.name)
@@ -251,8 +257,15 @@ def _source_order_hash(paths: Sequence[str | Path]) -> str:
     return hashlib.sha256(names.encode("utf-8")).hexdigest()
 
 
+def _validate_source_indices(indices, total):
+    if (not isinstance(indices, list) or len(indices) != total
+            or any(type(i) is not int or i < 0 for i in indices) or len(set(indices)) != total):
+        raise ValueError("source_indices must contain one distinct catalog index per sampled row")
+
+
 def load_split(path: str | Path, *, source_count: int | None = None,
-               source_paths: Sequence[str | Path] | None = None, allow_prefix: bool = False) -> dict[str, Any]:
+               source_paths: Sequence[str | Path] | None = None, allow_prefix: bool = False,
+               sample_seed: int | None = None) -> dict[str, Any]:
     """Read a positional split and validate its dataset when the ordered source paths are available."""
     payload = json.loads(Path(path).read_text(encoding="utf-8"))
     if not isinstance(payload, dict) or payload.get("version") != 1:
@@ -263,11 +276,27 @@ def load_split(path: str | Path, *, source_count: int | None = None,
     total = payload.get("source_count")
     if type(total) is not int or total < 0:
         raise ValueError("split source_count must be a non-negative integer")
+    if "source_indices" in payload:
+        _validate_source_indices(payload["source_indices"], total)
+        if not isinstance(payload.get("source_order_hash"), str):
+            raise ValueError("source_indices require a source_order_hash")
     if source_count is not None and total != source_count:
         raise ValueError(f"split source_count {total} does not match dataset size {source_count}")
     if source_paths is not None:
         if allow_prefix:
-            source_paths = source_paths[:total]
+            if len(source_paths) < total:
+                raise ValueError(f"split source_count {total} exceeds available dataset size {len(source_paths)}")
+            if "source_indices" not in payload and sample_seed is not None:
+                # Old split files saved the order hash but omitted the draw itself.
+                payload["source_indices"] = np.random.default_rng(sample_seed).choice(
+                    len(source_paths), size=total, replace=False).tolist()
+            if "source_indices" in payload:
+                indices = payload["source_indices"]
+                if any(i >= len(source_paths) for i in indices):
+                    raise ValueError("split source_indices exceed the available dataset size")
+                source_paths = [source_paths[i] for i in indices]
+            else:
+                source_paths = source_paths[:total]
         if len(source_paths) != total:
             raise ValueError(f"split source_count {total} does not match available dataset size {len(source_paths)}")
         if "source_order_hash" in payload and payload["source_order_hash"] != _source_order_hash(source_paths):
@@ -305,9 +334,14 @@ def select_split(rows: Sequence[Any], splits: dict[str, list[int]], name: str) -
     return selected
 
 
-def select_saved_split(rows: Sequence[tuple[Path, float, float]], path: str | Path, name: str) -> list:
-    """Select from a saved split over a full or prefix catalog, as used by offline tools."""
-    payload = load_split(path, source_paths=[rel for rel, *_ in rows], allow_prefix=True)
+def select_saved_split(rows: Sequence[tuple[Path, float, float]], path: str | Path, name: str, *,
+                       sample_seed: int | None = None) -> list:
+    """Select the original samples from a saved full, prefix or random-subset split."""
+    payload = load_split(path, source_paths=[rel for rel, *_ in rows], allow_prefix=True, sample_seed=sample_seed)
+    if "source_indices" in payload:
+        rows = [rows[i] for i in payload["source_indices"]]
+    else:
+        rows = rows[:payload["source_count"]]
     return select_split(rows, payload["splits"], name)
 
 
@@ -322,6 +356,7 @@ def resolve_splits(
     test_size: int | None = None,
     seed: int = 42,
     source_paths: Sequence[str | Path] | None = None,
+    source_indices: Sequence[int] | None = None,
 ) -> tuple[dict[str, list[int]] | None, Path | None]:
     """Load or build splits if requested; otherwise return ``(None, None)``."""
 
@@ -345,7 +380,7 @@ def resolve_splits(
         seed=seed,
     )
     saved = save_split(split_out, splits, source_count=len(rows), seed=seed,
-                       source_paths=source_paths) if split_out else None
+                       source_paths=source_paths, source_indices=source_indices) if split_out else None
     return splits, saved
 
 

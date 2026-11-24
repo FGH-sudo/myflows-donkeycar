@@ -34,6 +34,53 @@ class CampaignTestCase(unittest.TestCase):
 class DiagnosisLoopTest(CampaignTestCase):
     scenario = {"data_bound": True, "objective": {"lr_opt": -3.5, "batch": {"4": -0.03}}}
 
+    def test_stop_during_closed_loop_cancels_job_and_stops_campaign(self):
+        cid = "stop-closed-loop"
+        self.h.set_scenario({"write_fake_onnx": True, "step_s": 0.002})
+        spec = self.h.spec(campaign_id=cid, baseline={"seeds": [1]}, strategy={"max_candidates": 1},
+                           budget={"max_trials": 4}, closed_loop={"enabled": True})
+        self.h.service.create_campaign(spec)
+        submit = self.h.jobs.submit
+
+        def slow_drive(**kwargs):
+            if self.h.service.drive_module in kwargs["command"]:
+                kwargs["command"] = [sys.executable, "-c", "import time; time.sleep(60)"]
+            return submit(**kwargs)
+
+        with mock.patch.object(self.h.jobs, "submit", side_effect=slow_drive):
+            self.h.service.start_campaign(cid)
+            ids = wait_for(lambda: self.h.service.store(cid).load()["state"]["closed_loop_job_ids"])
+            self.assertTrue(ids)
+            self.h.service.stop_campaign(cid)
+            campaign = self.h.wait(cid, timeout=15)
+        self.assertEqual(campaign["status"], "stopped")
+        self.assertFalse(campaign["state"]["stop_requested"])
+        self.assertEqual(self.h.jobs.get(next(iter(ids.values())))["status"], "cancelled")
+        starts = [e for e in self.h.service.events(cid, kinds=("closed_loop_eval",)) if e["status"] == "started"]
+        self.assertEqual(len(starts), 1)
+        lines = self.h.service.report(cid)["markdown"].splitlines()
+        index = next(i for i, line in enumerate(lines) if "推理 P50/P95 (ms)" in line)
+        self.assertEqual([line.count("|") for line in lines[index:index+3]], [10, 10, 10])
+
+    def test_stop_while_resolving_model_prevents_first_drive_submission(self):
+        cid = "stop-before-drive"
+        self.h.set_scenario({"write_fake_onnx": True, "step_s": 0.002})
+        self.h.service.create_campaign(self.h.spec(campaign_id=cid, baseline={"seeds": [1]},
+                                                   strategy={"max_candidates": 1}, budget={"max_trials": 4},
+                                                   closed_loop={"enabled": True}))
+        resolve = self.h.service._resolve_trial_model
+
+        def stop_before_submit(directory):
+            self.h.service.stop_campaign(cid)
+            return resolve(directory)
+
+        with mock.patch.object(self.h.service, "_resolve_trial_model", side_effect=stop_before_submit) as resolver:
+            self.h.service.start_campaign(cid)
+            campaign = self.h.wait(cid)
+        resolver.assert_called_once()
+        self.assertEqual(campaign["status"], "stopped")
+        self.assertFalse(any(self.h.service.drive_module in job["command"] for job in self.h.jobs.list()))
+
     def test_full_campaign_with_monitor_triggered_refinement(self):
         campaign = self.h.run()
         cid = campaign["campaign_id"]

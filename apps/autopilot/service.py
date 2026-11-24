@@ -29,7 +29,7 @@ from .agents.base import Finding
 from .agents.benchmark import noise
 from .data import ensure_split
 from .evidence import Evidence, effective_params, summarize_attempt
-from .executor import Executor
+from .executor import FINISHED, Executor
 from .files import read_json, write_json
 from .memory import CampaignStore, KnowledgeBase, valid_campaign_id
 from .planner import Planner
@@ -345,12 +345,15 @@ class AutoPilotService:
 
     def stop_campaign(self, cid: str, *, source: str = "console") -> dict:
         store = self._existing(cid)
-        doc = store.load()
-        status = doc["state"]["status"]
-        if status in ("completed", "stopped", "failed"):
-            return self.get_campaign(cid)
         alive = cid in self._drivers and self._drivers[cid].is_alive()
-        store.update_state(lambda s: s.update(stop_requested=True, status="stopping" if alive else s["status"]))
+
+        def request_stop(state):
+            if state["status"] not in ("completed", "stopped", "failed"):
+                state.update(stop_requested=True, status="stopping", stop_reason="用户停止")
+
+        state = store.update_state(request_stop)["state"]
+        if state["status"] != "stopping":
+            return self.get_campaign(cid)
         store.event("campaign", status="stopping", source=source)
         if not alive:
             self._finalize(store, "stopped", "用户停止")
@@ -608,7 +611,7 @@ class AutoPilotService:
             tpe = TPEStrategy(spec, knowledge=self.knowledge)
         planner = Planner(spec, specialists=specialists, tpe=tpe)
         scheduler = Scheduler(store, spec)
-        if doc["state"].get("status") == "finishing":  # interrupted while writing the report: only finish it
+        if doc["state"].get("status") == "finishing" or doc["state"].get("finishing_as"):
             self._finalize(store, doc["state"].get("finishing_as") or "stopped", doc["state"].get("stop_reason"))
             return
         self._check_current_time_split(doc)
@@ -778,16 +781,26 @@ class AutoPilotService:
         if verdict["status"] == "failed" and verdict.get("kind") in ("nan", "diverged", "oom"):
             self._decision_point(store, None, f"failure:{verdict['kind']}:{trial['trial_id']}")
 
+    def _wait_evaluation_job(self, store: CampaignStore, job_id: str, timeout: float) -> bool:
+        """Wait for the job to release its resources, including on a user stop or timeout."""
+        deadline = time.monotonic() + timeout
+        while True:
+            current = self.jobs.get(job_id)
+            if current is None or current["status"] in FINISHED:
+                return True
+            if current["status"] != "stopping" and (
+                    store.load()["state"].get("stop_requested") or time.monotonic() >= deadline):
+                self.jobs.stop(job_id)
+            if self._closing.wait(self.poll_s):
+                return False  # recover and reattach on startup
+
     def _evaluate_test_set(self, store: CampaignStore, ev: Evidence) -> bool:
         """Score the baseline and the best configuration (every seed) on the held-out test split, once, at the end.
 
         The test set never takes part in ranking or confirmation; this is the final, independent check.
         """
-        from .planner import Planner
-
-        planner = Planner(ev.spec)
-        baseline = [t for t in ev.valid() if planner._is_baseline(t)]
-        others = [t for t in ev.ranked() if not planner._is_baseline(t)]
+        baseline = [t for t in ev.valid() if ev.is_baseline(t)]
+        others = [t for t in ev.ranked() if not ev.is_baseline(t)]
         groups = {"baseline": baseline}
         if others:
             key = ev.accuracy_key(others[0])
@@ -808,23 +821,17 @@ class AutoPilotService:
             if job is None:
                 out_dir.mkdir(parents=True, exist_ok=True)
                 write_json(out_dir / "items.json", {"split": "test", "items": items})
-                job = self.jobs.submit(job_type="single", label=f"AutoPilot · {store.campaign_id} · 测试集评估",
-                                       task="donkey_resnet18_single", run_dir=out_dir,
-                                       command=[self.python, "-m", self.eval_module, "--items", str(out_dir / "items.json"),
-                                                "--out", str(out_dir / "evaluation.json"), "--run-dir", "{run_dir}"],
-                                       extra={"campaign_id": store.campaign_id, "record_resources": False})
-                store.update_state(lambda s, jid=job["id"]: s.update(test_eval_job_id=jid))
+                job = store.start_evaluation_job(lambda: self.jobs.submit(
+                    job_type="single", label=f"AutoPilot · {store.campaign_id} · 测试集评估",
+                    task="donkey_resnet18_single", run_dir=out_dir,
+                    command=[self.python, "-m", self.eval_module, "--items", str(out_dir / "items.json"),
+                             "--out", str(out_dir / "evaluation.json"), "--run-dir", "{run_dir}"],
+                    extra={"campaign_id": store.campaign_id, "record_resources": False}))
+                if job is None:
+                    return True
                 store.event("test_eval", status="started", job_id=job["id"], items=len(items))
             job_id = job["id"]
-            deadline = time.time() + EVAL_TIMEOUT_S
-            while time.time() < deadline and not self._closing.is_set():
-                current = self.jobs.get(job_id)
-                if current is None or current["status"] in ("succeeded", "failed", "cancelled"):
-                    break
-                time.sleep(self.poll_s)
-            current = self.jobs.get(job_id)
-            if self._closing.is_set() and current is not None and current["status"] not in (
-                    "succeeded", "failed", "cancelled"):
+            if not self._wait_evaluation_job(store, job_id, EVAL_TIMEOUT_S):
                 return False
         else:
             job_id = existing_job_id
@@ -844,12 +851,9 @@ class AutoPilotService:
         return True
 
     def _select_closed_loop_candidates(self, ev: Evidence, limit: int) -> list[tuple[str, dict]]:
-        from .planner import Planner
-
-        planner = Planner(ev.spec)
         valid = ev.valid()
-        baseline_trials = [t for t in valid if planner._is_baseline(t)]
-        other_trials = [t for t in ev.ranked() if not planner._is_baseline(t)]
+        baseline_trials = [t for t in valid if ev.is_baseline(t)]
+        other_trials = [t for t in ev.ranked() if not ev.is_baseline(t)]
         selected: list[tuple[str, dict]] = []
         seen_ids: set[str] = set()
         if other_trials:
@@ -900,6 +904,8 @@ class AutoPilotService:
         cl_root = store.report_dir / "closed-loop"
 
         for group, trial in selected:
+            if store.load()["state"].get("stop_requested"):
+                break
             attempt = (trial.get("attempts") or [{}])[-1]
             attempt_dir = Path(attempt.get("run_dir", ""))
             model_path, cfg_path = self._resolve_trial_model(attempt_dir)
@@ -934,33 +940,21 @@ class AutoPilotService:
                         cmd += ["--sim", str(cl["sim"])]
                     if cfg_path:
                         cmd += ["--config", cfg_path]
-                    job = self.jobs.submit(
+                    job = store.start_evaluation_job(lambda: self.jobs.submit(
                         job_type="single",
                         label=f"AutoPilot · {store.campaign_id} · 闭环验证 ({group})",
                         task=ev.spec["task"],
                         run_dir=item_dir,
                         command=cmd,
                         extra={"campaign_id": store.campaign_id, "record_resources": False},
-                    )
-                    existing_ids[group] = job["id"]
-                    store.update_state(
-                        lambda s, ids=dict(existing_ids): s.update(closed_loop_job_ids=ids)
-                    )
+                    ), group=group)
+                    if job is None:
+                        break
                     store.event("closed_loop_eval", status="started", group=group,
                                 trial_id=trial["trial_id"], job_id=job["id"])
                 job_id = job["id"]
-                deadline = time.time() + float(cl.get("timeout_s", 600.0))
-                while time.time() < deadline and not self._closing.is_set():
-                    current = self.jobs.get(job_id)
-                    if current is None or current["status"] in ("succeeded", "failed", "cancelled"):
-                        break
-                    time.sleep(self.poll_s)
-                current = self.jobs.get(job_id)
-                if self._closing.is_set() and current is not None and current["status"] not in (
-                        "succeeded", "failed", "cancelled"):
+                if not self._wait_evaluation_job(store, job_id, float(cl.get("timeout_s", 600.0))):
                     return False
-                if current is not None and current["status"] not in ("succeeded", "failed", "cancelled"):
-                    self.jobs.stop(job_id)
             else:
                 job_id = existing_job_id
 
@@ -1012,10 +1006,15 @@ class AutoPilotService:
             "groups": groups,
             "failures": failures,
         }
-        store.update_state(lambda s: s.update(closed_loop_evaluation=summary, closed_loop_job_ids={}))
+        def record(state):
+            state["closed_loop_evaluation"] = summary
+            if not state.get("stop_requested"):
+                state["closed_loop_job_ids"] = {}
+
+        stopped = store.update_state(record)["state"].get("stop_requested")
         store.event(
             "closed_loop_eval",
-            status="done" if not failures else "partial",
+            status="cancelled" if stopped else ("partial" if failures else "done"),
             groups={g: {"passed": v.get("passed"), "mean_abs_cte": v.get("mean_abs_cte")} for g, v in groups.items()},
             failures=len(failures),
         )
@@ -1069,8 +1068,8 @@ class AutoPilotService:
                 store.save_trial(trial)
 
         def mark(state):
-            state.update(status="finishing", finishing_as=status, finished_unix_s=now, stop_requested=False,
-                         pause_requested=False)
+            state.update(status="stopping" if state.get("stop_requested") else "finishing",
+                         finishing_as=status, finished_unix_s=now, pause_requested=False)
             if reason and not state.get("stop_reason"):
                 state["stop_reason"] = reason
             for item in state.get("pending") or []:
@@ -1082,13 +1081,15 @@ class AutoPilotService:
         ev = self._evidence(store, doc)
         ev.state["noise"] = noise(ev)
         self._commit(store, ev.state)
-        if status == "completed" and ((doc["state"].get("provenance") or {}).get("split") or {}).get("test_count"):
+        if (status == "completed" and not doc["state"].get("stop_requested")
+                and ((doc["state"].get("provenance") or {}).get("split") or {}).get("test_count")):
             if doc["state"].get("test_evaluation") is None:
                 if not self._evaluate_test_set(store, ev):
                     return
                 doc = store.load()
                 ev = self._evidence(store, doc)
-        if status == "completed" and (doc["spec"].get("closed_loop") or {}).get("enabled"):
+        if (status == "completed" and not doc["state"].get("stop_requested")
+                and (doc["spec"].get("closed_loop") or {}).get("enabled")):
             if doc["state"].get("closed_loop_evaluation") is None:
                 if not self._evaluate_closed_loop(store, ev):
                     return
@@ -1096,16 +1097,35 @@ class AutoPilotService:
                 ev = self._evidence(store, doc)
         if self._closing.is_set():
             return
+        state = store.load()["state"]
+        if state.get("stop_requested"):
+            # Recovery can enter finishing after the stop was persisted but before an evaluation exited.
+            job_ids = [state.get("test_eval_job_id"), *(state.get("closed_loop_job_ids") or {}).values()]
+            for jid in job_ids:
+                if jid and not self._wait_evaluation_job(store, jid, 0):
+                    return
         self._prune_checkpoints(store, ev)
         if self.advisor is not None:
             self._decision_point(store, ev, "report")
             doc = store.load()
             ev = self._evidence(store, doc)
-        ev.state["status"] = status
-        path = self._write_report(store, ev)
-        # The final status is set last, so a finished campaign always has its report.
-        store.update_state(lambda s: s.update(status=status, report={"path": str(path),
-                                                                      "generated_unix_s": time.time()}))
+        def publish(state):
+            if state.get("stop_requested") and status != "stopped":
+                return  # the report was rendered while the stop request arrived
+            state.update(status=status, finishing_as=status, stop_requested=False, test_eval_job_id=None,
+                         closed_loop_job_ids={}, stop_reason=reason, report={"path": str(path),
+                                                                            "generated_unix_s": time.time()})
+
+        while True:
+            state = store.load()["state"]
+            if state.get("stop_requested"):
+                status, reason = "stopped", "用户停止"
+            else:
+                reason = state.get("stop_reason") or reason
+            ev.state.update(status=status, stop_reason=reason)
+            path = self._write_report(store, ev)
+            if store.update_state(publish)["state"]["status"] == status:
+                break
         store.event("campaign", status=status, reason=reason, report=str(path))
 
     def _write_report(self, store: CampaignStore, ev: Evidence) -> Path:

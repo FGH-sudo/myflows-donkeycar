@@ -7,12 +7,14 @@ import math
 from pathlib import Path
 
 from MyFlows.distributed.constants import KNOWN_TASKS, LEGAL_MODES
+from MyFlows.distributed.sync import max_socket_resnet_width
 from MyFlows.layers.resnet import BASIC_RESNETS
 from MyFlows.transfer.registry import ARCHS as TRANSFER_ARCHS
 
 from apps.common.datasets import DEFAULT_DATA, DatasetError, dataset_dir, dataset_key
 from apps.common.datasets import normalize as normalize_dataset
 from apps.common.image_preprocess import format_roi_crop, parse_roi_crop
+from apps.train.common.regression_model import spatial_head_layout
 
 MODE_LABELS = {
     ("single", "none"): "单进程基线",
@@ -356,18 +358,20 @@ def validate_single(args: dict, repo_root: Path) -> dict:
             raise ValidationError(f"全局 batch（{out.get('batch', 1)}）必须不小于 Worker 数（{workers}）")
         if out.get("dtype", "float32") != "float32":
             raise ValidationError("分布式训练按 FP32 交换梯度，只支持 float32")
-        # ResNet-18 has ~11.2M values at width 64 (scales with width squared; ResNet-34 has ~21.3M). Socket JSON
-        # spells each with ~18 bytes and keeps the 64 MB frame limit, which holds up to width 32 (ResNet-18) / 24 (ResNet-34).
-        arch = out.get("arch", "resnet18")
-        max_socket_width = 24 if arch == "resnet34" else 32
-        if out["transport"] == "socket_json" and out.get("base_width", 64) > max_socket_width:
-            label = "ResNet-34" if arch == "resnet34" else "ResNet-18"
-            raise ValidationError(
-                f"Socket JSON 单条消息有 64 MB 上限，只能训练 {label} 宽度不超过 {max_socket_width} 的模型；请改用 gRPC"
-            )
     if out.get("base_width", 64) < 1:
         raise ValidationError("base_width 必须为正整数")
     _check_transfer(out, Path(repo_root))
+    if out.get("transport") == "socket_json":
+        arch = out.get("arch", "resnet18")
+        stem = out.get("stem", "cifar")
+        cells = 1
+        if out.get("regression_head") == "spatial" and out.get("image_size"):
+            h, w = map(int, out["image_size"].lower().split("x"))
+            _, grid = spatial_head_layout(stem, h, w)
+            cells = math.prod(grid)
+        limit = max_socket_resnet_width(arch, stem=stem, head_cells=cells)
+        if out.get("base_width", 64) > limit:
+            raise ValidationError(f"Socket JSON 单条消息有 64 MB 上限，{arch} 宽度不超过 {limit}；请改用 gRPC")
     if out.get("num_workers", 0) < 0:
         raise ValidationError("num_workers 不能为负数")
     if out.get("lr", 1e-3) <= 0:

@@ -20,6 +20,8 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+from MyFlows.distributed.sync import max_socket_resnet_width
+
 from .files import append_jsonl, read_json, read_jsonl, write_json
 
 TRIAL_SCHEMA_VERSION = 1
@@ -75,6 +77,18 @@ class CampaignStore:
             fn(doc["state"])
             self.save(doc)
             return doc
+
+    def start_evaluation_job(self, submit: Callable[[], dict], *, group: str | None = None) -> dict | None:
+        """Serialize job submission and registration with a concurrent campaign stop."""
+        with self._lock:
+            if self.load()["state"].get("stop_requested"):
+                return None
+            job = submit()
+            if group is None:
+                self.update_state(lambda s: s.update(test_eval_job_id=job["id"]))
+            else:
+                self.update_state(lambda s: s.setdefault("closed_loop_job_ids", {}).update({group: job["id"]}))
+            return job
 
     # ---- events ---------------------------------------------------------------------
     def event(self, kind: str, /, **fields) -> dict:
@@ -141,6 +155,14 @@ class CampaignStore:
 # ---- knowledge store ---------------------------------------------------------------------
 # Resource facts carried over from earlier reports (spec §6.4). Convergence facts start empty: earlier
 # results used the old Adam.
+def _socket_fact(arch: str, fact_id: str) -> dict:
+    limit = max_socket_resnet_width(arch)
+    return {"id": fact_id, "kind": "resource", "task": "donkey_resnet18_single",
+            "model": {"arch": arch}, "when": {"transport": "socket_json", "base_width_min": limit + 1},
+            "outcome": "rejected", "fact": f"{arch} 宽度大于 {limit} 时 Socket JSON 单条消息超过 64 MB 上限",
+            "source": "apps/console/presets.py validate_single"}
+
+
 SEED_FACTS = [
     {"id": "seed-cifar-w64-batch16", "kind": "resource", "task": "donkey_resnet18_single",
      "model": {"arch": "resnet18", "stem": "cifar", "base_width": 64}, "when": {"batch_min": 16, "workers_max": 1},
@@ -153,14 +175,8 @@ SEED_FACTS = [
      "fact": "两个 w64 worker 各用 batch 4 时超过 8 GB 显存：WDDM 会悄悄换页、看起来像卡死，"
              "需要按 Worker 限制显存池（--worker-memory-mb），限制后直接显存不足",
      "source": "分布式正式训练联调（80d02af）"},
-    {"id": "seed-socket-json-width", "kind": "resource", "task": "donkey_resnet18_single",
-     "model": {"arch": "resnet18"}, "when": {"transport": "socket_json", "base_width_min": 33}, "outcome": "rejected",
-     "fact": "ResNet-18 宽度大于 32 时 Socket JSON 单条消息超过 64 MB 上限，传输被拒绝",
-     "source": "apps/console/presets.py validate_single"},
-    {"id": "seed-socket-json-resnet34-width", "kind": "resource", "task": "donkey_resnet18_single",
-     "model": {"arch": "resnet34"}, "when": {"transport": "socket_json", "base_width_min": 25}, "outcome": "rejected",
-     "fact": "ResNet-34 宽度大于 24 时 Socket JSON 单条消息超过 64 MB 上限，传输被拒绝",
-     "source": "apps/console/presets.py validate_single"},
+    _socket_fact("resnet18", "seed-socket-json-width"),
+    _socket_fact("resnet34", "seed-socket-json-resnet34-width"),
 ]
 
 
@@ -180,6 +196,8 @@ def _workers(args: dict) -> int:
 
 
 def fact_matches(fact: dict, args: dict) -> bool:
+    if fact.get("scope_unverified"):
+        return False
     model = _model_of(args)
     for key, value in (fact.get("model") or {}).items():
         if model.get(key) != value:
@@ -209,16 +227,38 @@ class KnowledgeBase:
 
     def ensure_seeded(self) -> None:
         with self._lock:
-            if self.path.exists():
-                return
+            rows = {row["id"]: row for row in read_jsonl(self.path)}
             now = time.time()
             for fact in SEED_FACTS:
-                append_jsonl(self.path, {**fact, "semantics_version": KNOWLEDGE_SEMANTICS_VERSION,
-                                         "code_hash": None, "created_unix_s": now, "origin": "import"})
+                old = rows.get(fact["id"], {})
+                current = {**old, **fact, "semantics_version": KNOWLEDGE_SEMANTICS_VERSION,
+                           "code_hash": None, "created_unix_s": old.get("created_unix_s", now), "origin": "import"}
+                if old != current:
+                    append_jsonl(self.path, current)
+            for old in rows.values():
+                if (old.get("semantics_version") != KNOWLEDGE_SEMANTICS_VERSION
+                        or old.get("origin") != "trial" or old.get("outcome") != "oom"
+                        or _model_of({}).keys() <= (old.get("model") or {}).keys()):
+                    continue
+                # Older trial facts lack architecture and image size. Resolve from the recorded run when available.
+                source = old.get("source")
+                saved = read_json(Path(source) / "command.json") if source else None
+                if not saved and source:
+                    saved = read_json(Path(source) / "config.json")
+                args = (saved or {}).get("args")
+                current = dict(old)
+                if isinstance(args, dict) and args:
+                    current["model"] = _model_of({**old["model"], **args})
+                    current.pop("scope_unverified", None)
+                else:
+                    current["scope_unverified"] = True
+                if old != current:
+                    append_jsonl(self.path, current)
 
     def facts(self, kind: str | None = None) -> list[dict]:
-        rows = read_jsonl(self.path)
-        return [r for r in rows if (kind is None or r.get("kind") == kind)
+        # Revisions are appended so migration preserves the original evidence and is restartable.
+        rows = {row["id"]: row for row in read_jsonl(self.path)}
+        return [r for r in rows.values() if (kind is None or r.get("kind") == kind)
                 and r.get("semantics_version") == KNOWLEDGE_SEMANTICS_VERSION]
 
     def add(self, fact: dict) -> dict:

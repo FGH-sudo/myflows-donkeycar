@@ -37,6 +37,7 @@ def main() -> None:
     parser.add_argument("--fixed-throttle", type=float, default=0.5)
     parser.add_argument("--force-fixed-throttle", action="store_true")
     parser.add_argument("--split-file", type=str, default=None)
+    parser.add_argument("--sample-seed", type=int, help="恢复旧版随机子集划分时使用的训练抽样种子")
     parser.add_argument("--split", type=str, default="all", choices=("train", "val", "test", "all"))
     parser.add_argument("--target-output", type=str, default="angle", help="Target regression output: angle/throttle/0/1")
     parser.add_argument("--layer", type=str, default="last", help="Feature layer name, e.g. layer4/stage5/last")
@@ -60,7 +61,7 @@ def main() -> None:
     )
     split_file = (ROOT / args.split_file).resolve() if args.split_file else None
     if split_file:
-        index = select_saved_split(index, split_file, args.split)
+        index = select_saved_split(index, split_file, args.split, sample_seed=args.sample_seed)
         print(f"[split] file={split_file} split={args.split} samples={len(index)}")
     elif args.split != "all":
         raise SystemExit("--split requires --split-file")

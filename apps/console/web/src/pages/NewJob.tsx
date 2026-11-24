@@ -477,12 +477,13 @@ const TRAIN_PARALLEL: TileOption[] = [
   { value: 'none/none', title: '单进程', desc: '一个进程完成训练' },
   { value: 'ring/grpc_proto', title: 'Ring AllReduce', desc: 'gRPC · 环形规约梯度' },
   { value: 'ps/grpc_proto', title: 'Parameter Server', desc: 'gRPC · 参数服务器汇总梯度' },
-  { value: 'ps/socket_json', title: 'Parameter Server', desc: 'Socket JSON · ResNet 宽度 ≤ 32' },
+  { value: 'ps/socket_json', title: 'Parameter Server', desc: 'Socket JSON · 64 MiB 消息上限' },
 ]
 
 function TrainingForm({
   presets,
   datasets,
+  socketMaxWidths,
   convBackends,
   nativeLibrary,
   workerChoices,
@@ -490,6 +491,7 @@ function TrainingForm({
 }: {
   presets: Preset[]
   datasets: DatasetInfo[]
+  socketMaxWidths: Record<string, number>
   convBackends: ConvBackendOption[]
   nativeLibrary: NativeLibraryStatus
   workerChoices: number[]
@@ -540,7 +542,7 @@ function TrainingForm({
     const base = Math.floor(batch / workers)
     return Array.from({ length: workers }, (_, i) => base + (i < batch % workers ? 1 : 0))
   }, [parallel, batch, workers])
-  const maxSocketWidth = arch === 'resnet34' ? 24 : 32
+  const maxSocketWidth = socketMaxWidths[arch ?? 'resnet18']
   const parallelError = !parallel
     ? null
     : batch !== undefined && batch < workers
@@ -808,6 +810,7 @@ export default function NewJob() {
               <TrainingForm
                 presets={p.single}
                 datasets={p.datasets}
+                socketMaxWidths={p.socket_max_widths}
                 convBackends={p.conv_backends}
                 nativeLibrary={p.native_library}
                 workerChoices={p.worker_choices}

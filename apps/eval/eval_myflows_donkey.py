@@ -61,6 +61,7 @@ def main() -> None:
     ap.add_argument("--force-fixed-throttle", action="store_true", help="忽略 catalog 中的 user/throttle，强制使用 --fixed-throttle")
     ap.add_argument("--max-samples", type=int, default=2000, help="最多评估多少条(0=catalog 全部)")
     ap.add_argument("--split-file", type=str, default=None, help="训练时保存的 split JSON")
+    ap.add_argument("--sample-seed", type=int, help="恢复旧版随机子集划分时使用的训练抽样种子")
     ap.add_argument("--split", type=str, default="all", choices=("train", "val", "test", "all"), help="使用 split 中的哪个子集")
     ap.add_argument("--batch", type=int, default=4, help="评估 batch（固定 batch 会用于一次构图）")
     ap.add_argument(
@@ -100,7 +101,7 @@ def main() -> None:
         raise SystemExit("未找到带 cam/image_array 的 tub 行，请确认已采数且 catalog 有图名。")
 
     if args.split_file:
-        index = select_saved_split(index, (ROOT / args.split_file).resolve(), args.split)
+        index = select_saved_split(index, (ROOT / args.split_file).resolve(), args.split, sample_seed=args.sample_seed)
         print(f"[split] file={(ROOT / args.split_file).resolve()} split={args.split} samples={len(index)}")
         if not index:
             raise SystemExit(f"split {args.split!r} 为空")

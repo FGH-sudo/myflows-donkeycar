@@ -343,6 +343,7 @@ export interface PresetsResponse {
   modes: ModeOption[]
   tasks: { task: string; label: string }[]
   max_workers: number
+  socket_max_widths: Record<string, number>
   worker_choices: number[]
   conv_backends: ConvBackendOption[]
   native_library: NativeLibraryStatus

@@ -682,11 +682,13 @@ def load_rows(args: argparse.Namespace, data_dir: Path) -> tuple[list, dict | No
     )
     if not index:
         raise SystemExit("未找到训练样本：请确认 images/*.jpg 存在。")
+    source_indices = None
     if args.max_samples and args.max_samples > 0:
         n_take = min(int(args.max_samples), len(index))
         if args.sample_seed is not None:
             rng = np.random.default_rng(int(args.sample_seed))
             pick = rng.choice(len(index), size=n_take, replace=False)
+            source_indices = pick.tolist()
             index = [index[i] for i in pick]
             print(f"[data] 随机子集: {n_take} 条 (seed={args.sample_seed})")
         else:
@@ -702,6 +704,7 @@ def load_rows(args: argparse.Namespace, data_dir: Path) -> tuple[list, dict | No
         test_size=args.test_size,
         seed=args.split_seed,
         source_paths=[rel for rel, *_ in index],
+        source_indices=source_indices,
     )
     return index, splits, split_path
 
@@ -1466,6 +1469,14 @@ def _train_rank(plan: TrainPlan, rank, sync, device, profiler) -> dict:
     if lead and args.state_every and plan.resume_meta is None and global_step == 0:
         # A too-large lr can blow up on the very first update: the initial weights are a rollback target too.
         save_state(plan.start_epoch, epoch_complete=False, samples=0, wall_s=0.0)
+    reduce_control_weights = sync is not None and args.angle_weight > 0 and args.turn_weight > 0
+
+    def normalize_weight_sum(local_weight):
+        total = sync.reduce(f"control-weight-{global_step}", {"weight": myflows_scalar_float(local_weight)})
+        # Gradient and loss allreduce weight each rank by its sample count. This
+        # denominator makes their weighted mean equal to the full batch objective.
+        return float(total["weight"][0]) * batch / plan.global_batch
+
     for ep in range(plan.start_epoch, end_epoch):
         freeze_entry = manager.epoch(ep) if manager else None
         first_step = plan.start_step if ep == plan.start_epoch else 0
@@ -1483,6 +1494,8 @@ def _train_rank(plan: TrainPlan, rank, sync, device, profiler) -> dict:
             load_fn=_load_training_sample if cached_train is None else lambda sample: sample,
         )
         epoch_interrupted = False
+        if reduce_control_weights:
+            loss_node.normalize_weight_sum = normalize_weight_sum
         load_start = time.perf_counter()
         for s, (x_items, y_items) in enumerate(profiler.batches(loader, start_step=global_step + 1), start=first_step):
             after_load = time.perf_counter()
@@ -1607,6 +1620,9 @@ def _train_rank(plan: TrainPlan, rank, sync, device, profiler) -> dict:
                            samples=trained_samples + (count - (plan.resumed_loss_count if first_step else 0))
                            * plan.global_batch, wall_s=train_wall_s + time.perf_counter() - epoch_start)
             load_start = time.perf_counter()
+        if reduce_control_weights:
+            # Uneven validation shards perform different numbers of forward passes.
+            loss_node.normalize_weight_sum = None
         # 训练吞吐只计前向、反向与同步，不含验证与保存断点
         epoch_train_s = time.perf_counter() - epoch_start
         train_wall_s += epoch_train_s

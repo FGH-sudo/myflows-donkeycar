@@ -13,7 +13,7 @@ import json
 from .agents.base import Proposal
 from .evidence import effective_params
 from .scheduler import budget_fraction
-from .spec import ACCURACY_KEYS, THROUGHPUT_KEYS, TRANSFER_DEFAULTS, baseline_params
+from .spec import TRANSFER_DEFAULTS, baseline_params
 from .strategies.candidate_list import CandidateList
 from .strategies.rule_refine import RuleRefine
 from .strategies.tpe import rejected_proposals
@@ -196,7 +196,7 @@ class Planner:
                                               expected="与基线同 seed 配对比较"))
             if plan["candidates"]:
                 for seed in plan["seeds"]:
-                    if not any(t["params"].get("seed") == seed and self._is_baseline(t) and
+                    if not any(t["params"].get("seed") == seed and ev.is_baseline(t) and
                                (t.get("verdict") or {}).get("status") == "valid" for t in ev.trials):
                         proposals.append(Proposal(delta={"seed": seed}, params=baseline_params(self.spec, seed),
                                                   phase="confirm", strategy="confirm", agent="planner",
@@ -213,20 +213,14 @@ class Planner:
         return []
 
     # ---- confirmation plan -------------------------------------------------------------
-    def _is_baseline(self, trial: dict) -> bool:
-        base = self.spec["baseline"]
-        params = trial.get("params") or {}
-        return all(params.get(k) == base[k] for k in ACCURACY_KEYS) and not any(
-            k not in (*ACCURACY_KEYS, *THROUGHPUT_KEYS, "seed") for k in params)
-
     def _confirm_plan(self, ev) -> dict:
         seeds = confirm_seeds(self.spec)
         top_k = int(self.spec["confirm"]["top_k"])
-        baseline_values = [ev.objective(t) for t in ev.valid("baseline")]
+        baseline_values = [ev.objective(t) for t in ev.valid("baseline") if ev.is_baseline(t)]
         reference = (sum(baseline_values) / len(baseline_values)) if baseline_values else None
         candidates, seen = [], set()
         for rank, trial in enumerate(ev.ranked(), start=1):
-            if trial.get("phase") == "confirm" or self._is_baseline(trial):
+            if trial.get("phase") == "confirm" or ev.is_baseline(trial):
                 continue
             key = ev.accuracy_key(trial)
             if key in seen:
@@ -238,13 +232,11 @@ class Planner:
                 continue
             params = {k: v for k, v in effective_params(trial).items() if k != "seed"}
             params.update(ev.state.get("adopted") or {})
-            if self._is_baseline({"params": params}):
-                continue
             candidates.append({"trial_id": trial["trial_id"], "rank": rank, "value": value, "params": params})
         # Fit the confirmation into the remaining trial budget: top-2 only when both fit.
         started = sum(1 for t in ev.trials if t.get("attempts"))
         remaining = self.spec["budget"]["max_trials"] - started
-        have_baseline = {t["params"].get("seed") for t in ev.trials if self._is_baseline(t)
+        have_baseline = {t["params"].get("seed") for t in ev.trials if ev.is_baseline(t)
                          and (t.get("verdict") or {}).get("status") == "valid"}
         extra_baseline = sum(1 for s in seeds if s not in have_baseline)
         chosen = []

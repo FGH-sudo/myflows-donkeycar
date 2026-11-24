@@ -30,15 +30,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from apps.common.donkey_data import load_donkey_index
-from apps.common.image_preprocess import imread_nchw
+from apps.common.image_preprocess import read_rgb
 from apps.common.splits import select_saved_split
-from tools.device_runtime import create_ort_inference_session, print_ort_device
+from apps.serve.onnx_predictor import OnnxPredictor
 from MyFlows.utils.metrics import angle_sign_accuracy
 from MyFlows.utils.quantize import quantize_onnx_dynamic, quantize_onnx_static
 
-SCRIPTS_DIR = Path(__file__).resolve().parent
-sys.path.insert(0, str(SCRIPTS_DIR))
-from calibration_reader import DonkeyCalibrationDataReader
+from scripts.calibration_reader import DonkeyCalibrationDataReader
 
 
 def _resolve_project_path(path: str | Path | None) -> Path | None:
@@ -55,6 +53,7 @@ def _load_rows(
     *,
     split_file: str | Path | None = None,
     split: str = "all",
+    sample_seed: int | None = None,
     fixed_throttle: float = 0.5,
     angle_scale: float = 1.0,
     force_fixed_throttle: bool = False,
@@ -67,25 +66,21 @@ def _load_rows(
         force_fixed_throttle=bool(force_fixed_throttle),
     )
     if split_file:
-        index = select_saved_split(index, split_file, split)
+        index = select_saved_split(index, split_file, split, sample_seed=sample_seed)
         print(f"[split] file={Path(split_file).resolve()} split={split} samples={len(index)}")
     if max_samples > 0:
         index = index[:max_samples]
     return [(data_dir / rel, float(angle), float(throttle)) for rel, angle, throttle in index]
 
 
-def _imread_chw(path: Path, w: int, h: int) -> np.ndarray:
-    return imread_nchw(path, (w, h), dtype=np.float32)
-
-
-def _eval_regression(session, rows, w: int, h: int, input_name: str) -> dict:
+def _eval_regression(predictor, rows) -> dict:
     preds: list[list[float]] = []
     trues: list[list[float]] = []
     latencies: list[float] = []
     for path, angle, throttle in rows:
-        x = _imread_chw(path, w, h)
+        x = predictor.prepare_input(read_rgb(path))
         t0 = time.perf_counter()
-        out = session.run(None, {input_name: x})[0].reshape(-1)
+        out = predictor.session.run(None, {predictor.input_name: x})[0].reshape(-1)
         latencies.append((time.perf_counter() - t0) * 1000.0)
         if out.size < 2:
             raise ValueError(f"expected regression output [angle, throttle], got shape={out.shape}")
@@ -211,6 +206,7 @@ def main() -> None:
     ap.add_argument("--image-h", type=int, default=120)
     ap.add_argument("--device", type=str, default="auto", choices=("auto", "cpu", "cuda"))
     ap.add_argument("--split-file", type=str, default=None)
+    ap.add_argument("--sample-seed", type=int, help="Training sample seed for legacy random-subset splits")
     ap.add_argument("--split", type=str, default="all", choices=("train", "val", "test", "all"))
     ap.add_argument("--fixed-throttle", type=float, default=0.5)
     ap.add_argument("--force-fixed-throttle", action="store_true")
@@ -231,6 +227,7 @@ def main() -> None:
         args.catalog,
         split_file=split_file,
         split=args.split,
+        sample_seed=args.sample_seed,
         fixed_throttle=args.fixed_throttle,
         angle_scale=args.angle_scale,
         force_fixed_throttle=args.force_fixed_throttle,
@@ -245,27 +242,27 @@ def main() -> None:
 
     if not args.skip_static:
         int8_static = fp32_path.with_name(fp32_path.stem + "_int8_static.onnx")
+        fp32 = OnnxPredictor(fp32_path, args.image_w, args.image_h, device="cpu")
         reader = DonkeyCalibrationDataReader(
             data_dir,
-            image_w=args.image_w,
-            image_h=args.image_h,
             max_samples=args.calibration_samples,
+            prepare_input=fp32.prepare_input,
         )
-        reader.input_name = create_ort_inference_session(fp32_path, "cpu")[0].get_inputs()[0].name
+        reader.input_name = fp32.input_name
         quantize_onnx_static(fp32_path, int8_static, reader)
+        del reader, fp32
         variants.append(("int8_static", int8_static))
 
     results = []
     for label, path in variants:
-        session, providers = create_ort_inference_session(path, args.device)
-        print_ort_device(providers, args.device)
-        in_name = session.get_inputs()[0].name
-        metrics = _eval_regression(session, rows, args.image_w, args.image_h, in_name)
+        predictor = OnnxPredictor(path, args.image_w, args.image_h, device=args.device)
+        metrics = _eval_regression(predictor, rows)
         metrics["variant"] = label
         metrics["path"] = str(path)
         metrics["size_mb"] = _model_size_mb(path)
-        metrics["providers"] = providers
+        metrics["providers"] = predictor.providers
         results.append(metrics)
+        del predictor
         print(metrics)
 
     out_json = _resolve_project_path(args.out_json).resolve()

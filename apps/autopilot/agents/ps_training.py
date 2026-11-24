@@ -13,6 +13,9 @@ synchronisation and the spread of the ranks' compute times, and concludes:
 
 from __future__ import annotations
 
+from MyFlows.distributed.sync import max_socket_resnet_width
+from MyFlows.layers.resnet import BASIC_RESNETS
+
 from .base import Finding, Proposal, Specialist, cite
 
 SYNC_BOUND = 0.5
@@ -20,7 +23,6 @@ STRAGGLER_CV = 0.2
 WORKERS = (2, 4)
 # Parallel mode -> transports, as in apps.console.presets.TRAINING_PARALLEL.
 SCHEMES = {"ps": ("grpc_proto", "socket_json"), "ring": ("grpc_proto",)}
-SOCKET_JSON_MAX_WIDTH = 32
 # apps.train caps each worker's CuPy pool at 90 % of the free GPU memory divided by the workers.
 MEMORY_LIMIT = 0.9
 WORKER_OVERHEAD_MB = 300  # CUDA context of every extra worker process, outside the CuPy pool
@@ -168,6 +170,7 @@ class PsTraining(Specialist):
         params = reference.get("params") or {}
         batch = int(params.get("batch", 1))
         width = int(evidence.spec["fixed"].get("base_width", 64))
+        arch = params.get("arch") or evidence.spec["fixed"].get("arch") or "resnet18"
         summary = evidence.summary(reference)
         # A parallel layout is measured once per campaign: an adopted throughput knob (conv backend, num_workers)
         # changes the reference, but it acts on the single process and the workers alike.
@@ -180,7 +183,7 @@ class PsTraining(Specialist):
                 continue  # the workers share one GPU: each would hit its pool cap
             for mode, transports in SCHEMES.items():
                 for transport in transports:
-                    if transport == "socket_json" and width > SOCKET_JSON_MAX_WIDTH:
+                    if transport == "socket_json" and (arch not in BASIC_RESNETS or width > max_socket_resnet_width(arch)):
                         continue
                     if (mode, workers, transport) in tried:
                         continue

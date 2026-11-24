@@ -19,19 +19,22 @@ def input_size(args, first_image) -> tuple[int, int]:
     return tuple(first_image.shape[:2])
 
 
+def spatial_head_layout(stem, image_h, image_w):
+    h, w = int(image_h), int(image_w)
+    if stem == "imagenet":
+        h, w = ((h + 1) // 2 - 3) // 2 + 1, ((w + 1) // 2 - 3) // 2 + 1
+    h, w = (h + 7) // 8, (w + 7) // 8
+    if min(h, w) < 1:
+        raise ValueError("input is too small for the spatial regression head")
+    return (min(2, h), min(2, w)), (max(1, h // 2), max(1, w // 2))
+
+
 class _SpatialHead:
     """Keep the pooled feature grid before the steering/throttle head."""
 
     def __init__(self, *args, image_h=120, image_w=160, initializer=None, **kwargs):
         super().__init__(*args, initializer=initializer, **kwargs)
-        h, w = int(image_h), int(image_w)
-        if self.stem_type == "imagenet":
-            h, w = ((h + 1) // 2 - 3) // 2 + 1, ((w + 1) // 2 - 3) // 2 + 1
-        h, w = (h + 7) // 8, (w + 7) // 8
-        if min(h, w) < 1:
-            raise ValueError("input is too small for the spatial regression head")
-        self.pool_kernel = (min(2, h), min(2, w))
-        self.grid = (max(1, h // 2), max(1, w // 2))
+        self.pool_kernel, self.grid = spatial_head_layout(self.stem_type, image_h, image_w)
         fan_in = self.widths[-1] * self.grid[0] * self.grid[1]
         # Keep the registered parameter objects/names; change their shape before constructing the graph.
         self.fc_W.value = xp.asarray(make_initializer(initializer)((fan_in, self.output_dim)), dtype=self.fc_W.value.dtype)

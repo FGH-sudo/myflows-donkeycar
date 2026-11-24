@@ -11,7 +11,7 @@ from pathlib import Path
 from apps.common.datasets import DEFAULT_DATA
 from apps.train.common.outcome import FAILURE_CATEGORIES, categorized_failure
 
-from .evidence import effective_lr
+from .evidence import effective_lr, effective_params
 from .files import write_json
 from .planner import confirm_seeds
 from .spec import MODES, SPECIALISTS
@@ -107,13 +107,11 @@ def confirmation(ev) -> dict:
     plan = ev.state.get("confirm_plan") or {}
     seeds = plan.get("seeds") or confirm_seeds(ev.spec)
     noise = ev.state.get("noise") or {}
-    base = ev.spec["baseline"]
     baseline_by_seed = {}
     for t in ev.valid():
-        p = t.get("params") or {}
-        if all(p.get(k) == base[k] for k in ("lr", "batch")) and p.get("seed") in seeds and \
-                set(p) <= {"lr", "batch", "num_workers", "seed"}:
-            baseline_by_seed.setdefault(p["seed"], ev.objective(t))
+        seed = t["params"].get("seed")
+        if seed in seeds and ev.is_baseline(t):
+            baseline_by_seed.setdefault(seed, ev.objective(t))
     out = {"seeds": seeds, "noise_std": noise.get("std"), "baseline": {}, "candidates": [], "note": plan.get("note")}
     out["baseline"]["values"] = baseline_by_seed
     out["baseline"]["mean"], out["baseline"]["std"] = _mean_std(list(baseline_by_seed.values()))
@@ -121,7 +119,9 @@ def confirmation(ev) -> dict:
         values = {}
         for t in ev.trials:
             if t.get("phase") == "confirm" and (t.get("origin") or {}).get("base_trial") == item["trial_id"]:
-                if (t.get("verdict") or {}).get("status") == "valid":
+                actual = effective_params(t)
+                if ((t.get("verdict") or {}).get("status") == "valid"
+                        and all(actual.get(k) == v for k, v in item["params"].items())):
                     values[t["params"]["seed"]] = ev.objective(t)
         diffs = [values[s] - baseline_by_seed[s] for s in seeds if s in values and s in baseline_by_seed]
         mean, std = _mean_std(list(values.values()))
@@ -165,7 +165,8 @@ def conclusion(ev, confirm: dict) -> str:
 
 
 def _conclusion_core(ev, confirm: dict) -> str:
-    if not ev.valid("baseline"):
+    baseline = [ev.objective(t) for t in ev.valid("baseline") if ev.is_baseline(t)]
+    if not baseline:
         return "人工基线没有有效结果，本 campaign 不能给出结论。"
     significant = [c for c in confirm["candidates"] if c["verdict"].startswith("显著")]
     if significant:
@@ -176,8 +177,7 @@ def _conclusion_core(ev, confirm: dict) -> str:
     if confirm["candidates"]:
         parts = "；".join(f"{c['trial_id']}：{c['verdict']}" for c in confirm["candidates"])
         return f"人工基线未被超越。确认结果：{parts}。"
-    baseline = [ev.objective(t) for t in ev.valid("baseline")]
-    others = [t for t in ev.ranked() if t.get("phase") != "baseline"]
+    others = [t for t in ev.ranked() if not ev.is_baseline(t)]
     mean = _fmt(sum(baseline) / len(baseline))
     status = ev.state.get("status")
     if not others:
@@ -453,7 +453,7 @@ def write(ev, store, *, llm_events: list[dict] | None = None, specialists_status
             "### 闭环仿真验证（Closed-Loop）", "",
             f"在 track=`{closed_loop.get('track')}`（sim=`{closed_loop.get('sim') or 'default'}`，"
             f"目标速度 {_fmt(closed_loop.get('speed_mph'))} mph，限时 {_fmt(closed_loop.get('seconds'))} s）下验证代表模型：", "",
-            "| 配置 | trial | 通过 | 终止 | 存活时长 (s) | 距离 | 平均 |CTE| | 越界次数 | 推理 P50/P95 (ms) |",
+            "| 配置 | trial | 通过 | 终止 | 存活时长 (s) | 距离 | 平均绝对 CTE | 越界次数 | 推理 P50/P95 (ms) |",
             "|---|---|---|---|---:|---:|---:|---:|---|",
         ]
         labels = {"baseline": "人工基线", "best": "最好的候选"}

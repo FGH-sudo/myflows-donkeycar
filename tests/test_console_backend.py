@@ -700,6 +700,7 @@ class ConsoleApiTest(unittest.TestCase):
     def test_formal_training_parallel_args(self):
         presets = self.client.get("/api/presets").json()
         self.assertIn("current", presets["native_library"])
+        self.assertEqual(presets["socket_max_widths"], {"resnet18": 32, "resnet34": 23})
         ring = next(p for p in presets["single"] if p["args"]["distributed"] == "ring")
         self.assertEqual(ring["args"]["workers"], 2)
         for args, message in (
@@ -709,7 +710,9 @@ class ConsoleApiTest(unittest.TestCase):
             ({"distributed": "ps", "dtype": "float64"}, "只支持 float32"),
             ({"distributed": "ps", "workers": 99}, "Worker 数必须在"),
             ({"distributed": "ps", "transport": "socket_json"}, "宽度不超过 32"),
-            ({"arch": "resnet34", "base_width": 32, "distributed": "ps", "transport": "socket_json"}, "宽度不超过 24"),
+            ({"arch": "resnet34", "base_width": 24, "distributed": "ps", "transport": "socket_json"}, "宽度不超过 23"),
+            ({"arch": "resnet34", "base_width": 23, "distributed": "ps", "transport": "socket_json",
+              "regression_head": "spatial", "image_size": "1024x1024"}, "宽度不超过"),
         ):
             response = self.client.post("/api/jobs", json={"type": "single", "args": {"epochs": 1, "batch": 8, **args}})
             self.assertEqual(response.status_code, 422, args)
@@ -720,7 +723,7 @@ class ConsoleApiTest(unittest.TestCase):
             plain = self.client.post("/api/jobs", json={"type": "single", "args": {
                 "epochs": 1, "batch": 8, "workers": 4, "transport": "grpc_proto"}}).json()
             r34_socket = self.client.post("/api/jobs", json={"type": "single", "args": {
-                "arch": "resnet34", "base_width": 24, "epochs": 1, "batch": 8,
+                "arch": "resnet34", "base_width": 23, "epochs": 1, "batch": 8,
                 "distributed": "ps", "workers": 2, "transport": "socket_json"}})
             r34_grpc = self.client.post("/api/jobs", json={"type": "single", "args": {
                 "arch": "resnet34", "base_width": 32, "epochs": 1, "batch": 8,

@@ -45,7 +45,7 @@ donkeycar = [
 ]
 onnx = [
     # ONNX 评估、推理服务、INT8 量化和驾驶 pilot；CUDA/cuDNN DLL 复用本地 PyTorch wheel 自带的版本。
-    "onnxruntime-gpu==1.26.0",
+    "onnxruntime-gpu[quantization,symbolic]==1.26.0",
 ]
 simulators = [
     # Udacity 模拟器经 WebSocket 上的 Socket.IO 与驾驶端通信（apps/sim/udacity.py 自己实现所需的那部分协议）。

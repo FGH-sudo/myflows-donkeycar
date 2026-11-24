@@ -159,6 +159,33 @@ class RoiCropAndServeParityTest(unittest.TestCase):
 
 
 class RouteBTrainerAndResumeTest(unittest.TestCase):
+    def test_turn_weighted_uneven_shards_match_single_batch_with_sync_bn(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            tub = _make_road_tub(work, count=6, height=32, width=32)
+            rng = np.random.default_rng(42)
+            for path in sorted((tub / "images").glob("*.jpg")):
+                cv2.imwrite(str(path), rng.integers(256, size=(32, 32, 3), dtype=np.uint8))
+            args = ("--epochs", "1", "--batch", "5", "--val-size", "1", "--turn-weight", "12",
+                    "--throttle-weight", "0.2", "--initial-validation", "--num-workers", "0")
+            single, ref = _run_train(work, "single", *args)
+            self.assertEqual(single.returncode, 0, single.stdout[-2000:] + single.stderr[-2000:])
+            for mode, transport in (("ps", "socket_json"), ("ring", "grpc_proto")):
+                with self.subTest(mode=mode):
+                    proc, out = _run_train(work, mode, *args, "--distributed", mode, "--transport", transport,
+                                           "--workers", "2", "--sync-bn")
+                    self.assertEqual(proc.returncode, 0, proc.stdout[-2000:] + proc.stderr[-2000:])
+                    def step_loss(run):
+                        return json.loads((run / "ckpt.json").read_text(encoding="utf-8"))["best_loss"]
+                    np.testing.assert_allclose(step_loss(out), step_loss(ref), rtol=2e-4, atol=1e-6)
+                    with np.load(ref / "ckpt.npz") as single_state, np.load(out / "ckpt.npz") as dist_state:
+                        # Adam's first moments expose gradients throughout the backbone and head.
+                        moments = [key for key in single_state if key.startswith("optimizer_v_")]
+                        self.assertTrue(moments)
+                        for key in moments:
+                            np.testing.assert_allclose(dist_state[key], single_state[key], atol=1e-5, rtol=3e-4,
+                                                       err_msg=key)
+
     def test_route_b_recipe_export_and_bitwise_exact_resume(self) -> None:
         import onnxruntime as ort
 

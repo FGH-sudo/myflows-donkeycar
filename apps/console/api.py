@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any
 
 import psutil
+from MyFlows.distributed.sync import max_socket_resnet_width
+from MyFlows.layers.resnet import BASIC_RESNETS
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
@@ -303,6 +305,7 @@ def build_router(*, registry: RunRegistry, jobs: JobManager, live, sampler, repo
         return {
             "modes": modes(), "tasks": [{"task": t, "label": l} for t, l in TASK_LABELS.items()],
             "max_workers": MAX_WORKERS, "worker_choices": [1, 2, 4], "conv_backends": conv_backends(),
+            "socket_max_widths": {arch: max_socket_resnet_width(arch) for arch in BASIC_RESNETS},
             "native_library": native_library(),
             "distributed": distributed_presets(repo_root, archive_root), "single": single_presets(repo_root),
             "datasets": list_datasets(repo_root),

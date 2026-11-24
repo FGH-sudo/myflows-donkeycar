@@ -130,6 +130,7 @@ class SplitAndTrainingControlTest(unittest.TestCase):
             path = Path(tmp) / "split.json"
             save_split(path, splits, source_count=5, seed=0, kind="time_block", meta={"gap": 1})
             self.assertEqual(select_saved_split(rows, path, "test"), [rows[4]])  # a legacy prefix split
+            self.assertEqual(select_saved_split(rows, path, "all"), rows[:5])
             save_split(path, splits, source_count=5, seed=0, kind="time_block",
                        meta={"gap": 1, "contract": 2}, source_paths=paths[:5])
             with self.assertRaisesRegex(ValueError, "within 1 rows"):
@@ -148,6 +149,30 @@ class SplitAndTrainingControlTest(unittest.TestCase):
             self.assertEqual(select_saved_split(rows, path, "val"), select_split(rows, splits, "val"))
             with self.assertRaisesRegex(ValueError, "source_order_hash"):
                 select_saved_split(rows[::-1], path, "val")
+
+    def test_offline_eval_reuses_training_random_subset_and_rejects_changed_order(self):
+        from apps.train import train_myflows_donkey as train
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            (data / "images").mkdir()
+            for idx in range(10):
+                (data / "images" / f"{idx}_0.jpg").touch()
+            path = data / "split.json"
+            args = train.build_parser().parse_args(["--max-samples", "6", "--sample-seed", "7",
+                                                    "--split-out", str(path), "--val-size", "2", "--test-size", "1"])
+            sampled, split, _ = train.load_rows(args, data)
+            catalog, _, _ = train.load_rows(train.build_parser().parse_args(["--max-samples", "0"]), data)
+            for name in ("train", "val", "test", "all"):
+                self.assertEqual(select_saved_split(catalog, path, name), select_split(sampled, split, name))
+            with self.assertRaisesRegex(ValueError, "source_order_hash"):
+                select_saved_split(catalog[::-1], path, "test")
+            legacy = json.loads(path.read_text(encoding="utf-8"))
+            del legacy["source_indices"]
+            path.write_text(json.dumps(legacy), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "source_order_hash"):
+                select_saved_split(catalog, path, "val")
+            self.assertEqual(select_saved_split(catalog, path, "val", sample_seed=7), select_split(sampled, split, "val"))
 
 
 if __name__ == "__main__":

@@ -60,7 +60,7 @@ def resource_stats(directory):
     samples=[r for r in rows if any(start<=r['monotonic_s']<=end for start,end in ranges)]
     result={'resource_samples':len(samples)}
     for key in ('gpu_utilization_pct','gpu_memory_mib','gpu_temperature_c','gpu_power_w','cpu_utilization_pct'):
-        values=[r[key] for r in samples if key in r]
+        values=[r[key] for r in samples if r.get(key) is not None]
         result[key+'_mean']=float(np.mean(values)) if values else None
         result[key+'_max']=max(values) if values else None
     return result

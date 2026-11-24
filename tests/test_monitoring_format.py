@@ -19,6 +19,26 @@ FIXTURE = Path(__file__).parent / "fixtures" / "monitoring_v0"
 
 
 class MonitoringFormatTest(unittest.TestCase):
+    def test_report_keeps_available_metrics_when_gpu_samples_are_missing(self):
+        from benchmark.report_distributed import resource_stats
+        from MyFlows.monitoring.gpu import flat_resource_row
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "rank-0").mkdir()
+            (root / "rank-0" / "epochs.jsonl").write_text('{"start_s": 1, "end_s": 2}\n')
+            samples = [
+                flat_resource_row({"backend": "none", "monotonic_s": 1., "unix_s": 10.,
+                                   "status": "unavailable", "gpus": []}, {"cpu_utilization_pct": 20.}),
+                {"monotonic_s": 2., "gpu_utilization_pct": 30., "gpu_power_w": None, "cpu_utilization_pct": 0.},
+            ]
+            (root / "resources.jsonl").write_text("\n".join(map(json.dumps, samples)))
+            stats = resource_stats(root)
+        self.assertEqual(stats["resource_samples"], 2)
+        self.assertEqual(stats["cpu_utilization_pct_mean"], 10.)
+        self.assertEqual(stats["gpu_utilization_pct_mean"], 30.)
+        self.assertIsNone(stats["gpu_power_w_max"])
+
     def test_real_legacy_run_still_feeds_console_and_autopilot(self):
         result = check_run(FIXTURE)
         self.assertTrue(result["valid"], result["errors"])

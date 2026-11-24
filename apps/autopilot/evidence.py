@@ -204,6 +204,13 @@ class Evidence:
     def baseline(self) -> list[dict]:
         return [t for t in self.trials if t.get("phase") == "baseline"]
 
+    def is_baseline(self, trial: dict) -> bool:
+        from .spec import ACCURACY_KEYS, THROUGHPUT_KEYS
+
+        params = effective_params(trial)
+        return (all(params.get(k) == self.spec["baseline"][k] for k in ACCURACY_KEYS)
+                and set(params) <= {*ACCURACY_KEYS, *THROUGHPUT_KEYS, "seed"})
+
     def ranked(self) -> list[dict]:
         """Valid trials, best first; throughput breaks ties."""
         sign = 1.0 if self.minimize else -1.0

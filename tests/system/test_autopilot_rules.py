@@ -192,6 +192,32 @@ class PrecheckTest(unittest.TestCase):
         ):
             self.assertIsNone(self.knowledge.predicted_failure("donkey_resnet18_single", alt), alt)
 
+    def test_existing_knowledge_is_upgraded_once_with_verifiable_model_scope(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "knowledge.jsonl"
+            task = "donkey_resnet18_single"
+            args = {"arch": "resnet18", "image_size": "120x160", "stem": "cifar", "base_width": 8, "batch": 1}
+            (root / "command.json").write_text(json.dumps({"args": args}), encoding="utf-8")
+            old = {"id": "oom-cifar-w8-b1-none1", "origin": "trial", "semantics_version": 1,
+                   "kind": "resource", "outcome": "oom", "task": task, "source": str(root),
+                   "model": {"stem": "cifar", "base_width": 8}, "when": {"batch_min": 1}}
+            _write_rows(path, [old, {**old, "id": "lost", "source": str(root / "missing")},
+                               {**SEED_FACTS[2], "model": {}, "semantics_version": 1, "origin": "import"}])
+            kb = KnowledgeBase(path)
+            kb.ensure_seeded()
+            contents = path.read_bytes()
+            kb.ensure_seeded()
+            self.assertEqual(path.read_bytes(), contents)
+            self.assertEqual(kb.predicted_failure(task, args)["id"], old["id"])
+            other = {**args, "arch": "resnet34", "image_size": "48x80"}
+            self.assertIsNone(kb.predicted_failure(task, other))
+            self.assertTrue(next(f for f in kb.facts() if f["id"] == "lost")["scope_unverified"])
+            socket = {**other, "distributed": "ps", "workers": 2, "transport": "socket_json", "batch": 2}
+            self.assertIsNone(kb.predicted_failure(task, {**socket, "base_width": 23}))
+            self.assertEqual(kb.predicted_failure(task, {**socket, "base_width": 24})["id"],
+                             "seed-socket-json-resnet34-width")
+
 
 class OnlineMonitorTest(unittest.TestCase):
     ONLINE = {"divergence_windows": 3, "divergence_factor": 3.0, "window_steps": 2, "hang_timeout_s": 5,
@@ -409,7 +435,7 @@ class ProposalTest(unittest.TestCase):
 class ConclusionTest(unittest.TestCase):
     def trial(self, tid, phase, seed, value, status="valid"):
         return {"trial_id": tid, "phase": phase, "status": "done", "verdict": {"status": status},
-                "params": {"lr": 0.001, "batch": 2, "num_workers": 0, "seed": seed},
+                "params": {"lr": 0.001 if phase == "baseline" else 0.0003, "batch": 2, "num_workers": 0, "seed": seed},
                 "result": {"metrics": {"val_angle_mae": value}}}
 
     def conclude(self, trials, **state):

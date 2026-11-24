@@ -199,6 +199,26 @@ class RollbackTest(unittest.TestCase):
                                             state={}, trials=[explore]))
         self.assertTrue(prop_narrow is None or prop_narrow.delta["lr"] not in (0.002, 0.004))
 
+    def test_rollback_crossing_baseline_reclassifies_both_evaluations(self):
+        h = self.harness([])
+        doc = h.service.create_campaign(h.spec())
+        store = h.service.store(doc["campaign_id"])
+        trials = []
+        for tid, phase, lr, effective_lr, score in (
+            ("t001", "baseline", .001, .0005, .1), ("t002", "explore", .002, .001, .2),
+        ):
+            trials.append({"trial_id": tid, "phase": phase, "params": {"lr": lr, "batch": 2}, "resolved_args": {},
+                           "attempts": [{"overrides": {"lr": effective_lr}, "run_dir": str(store.attempt_dir(tid, 1))}],
+                           "verdict": {"status": "valid"}, "result": {"metrics": {"val_angle_mae": score}}})
+        ev = h.service._evidence(store, store.load(), trials)
+        selected = h.service._select_closed_loop_candidates(ev, 2)
+        self.assertEqual([(group, trial["trial_id"]) for group, trial in selected],
+                         [("best", "t001"), ("baseline", "t002")])
+        h.service._evaluate_test_set(store, ev)
+        groups = store.load()["state"]["test_evaluation"]["groups"]
+        self.assertEqual(groups["best"]["trials"], ["t001"])
+        self.assertEqual(groups["baseline"]["trials"], ["t002"])
+
 
 class TPEStrategyTest(unittest.TestCase):
     def spec(self, **space):
