@@ -7,7 +7,13 @@ import {
   CloseOutlined,
   DashboardOutlined,
   EditOutlined,
+  ExclamationCircleOutlined,
+  ExperimentOutlined,
+  FileSearchOutlined,
   FileTextOutlined,
+  FundOutlined,
+  HistoryOutlined,
+  LinkOutlined,
   MessageOutlined,
   PauseOutlined,
   RobotOutlined,
@@ -16,20 +22,58 @@ import {
   TrophyOutlined,
 } from '@ant-design/icons'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Alert, App, Badge, Button, Form, Input, InputNumber, Modal, Popconfirm, Space, Spin, Switch, Table, Tabs, Tag, Tooltip } from 'antd'
+import {
+  Alert,
+  App,
+  Badge,
+  Button,
+  Descriptions,
+  Form,
+  Input,
+  InputNumber,
+  Modal,
+  Popconfirm,
+  Select,
+  Space,
+  Spin,
+  Switch,
+  Table,
+  Tabs,
+  Tag,
+  Tooltip,
+} from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import type { ReactNode } from 'react'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { autopilot } from '../../api'
-import type { CampaignDetail as Detail, CampaignEvent, DiagnosisChain, Finding, PendingItem, Trial } from '../../api'
+import type {
+  CampaignDetail as Detail,
+  CampaignEvent,
+  DiagnosisChain,
+  EvidenceRef,
+  Finding,
+  IrreversibleCategory,
+  PendingItem,
+  Trial,
+} from '../../api'
 import EmptyState from '../../components/EmptyState'
 import { Panel, SectionHeader } from '../../components/Panel'
 import StatStrip from '../../components/StatStrip'
 import StatusTag from '../../components/StatusTag'
-import { ACTIVE_CAMPAIGN, PHASE_TEXT, fmtDuration, fmtNum, fmtShare, fmtTime } from '../../format'
+import { ACTIVE_CAMPAIGN, PHASE_TEXT, campaignPath, fmtBytes, fmtDuration, fmtNum, fmtShare, fmtTime } from '../../format'
 import { useEventSource } from '../../hooks/useEventSource'
+import AttemptInspector from './AttemptInspector'
+import { EvidenceDrawer, EvidenceRefChip } from './EvidenceDrawer'
 import Markdown from './Markdown'
+import { ComparisonView } from './PairedComparison'
+import {
+  ARM_LABELS,
+  IRREVERSIBLE_CATEGORY_LABELS,
+  STRATEGY_LABELS,
+  comparePath,
+  formatParams,
+} from './autopilotUtils'
 
 const PHASES = ['baseline', 'explore', 'exploit', 'confirm', 'done']
 
@@ -63,19 +107,22 @@ function PhaseTrack({ phase }: { phase: string }) {
 const EVENT_TEXT: Record<string, (e: CampaignEvent) => string> = {
   campaign: (e) => `campaign ${String(e.status)}${e.reason ? `：${String(e.reason)}` : ''}${e.source ? `（${String(e.source)}）` : ''}`,
   phase: (e) => `进入阶段 ${PHASE_TEXT[String(e.phase)] ?? e.phase}${e.note ? `：${String(e.note)}` : ''}`,
-  proposal: (e) => `建议（${String((e.origin as { strategy?: string })?.strategy ?? '')}）：${params(e.params as Record<string, number>)}`,
-  precheck: (e) => (e.passed ? '预检通过' : `预检拒绝：${(e.reasons as string[]).join('；')}`),
+  proposal: (e) => `建议（${String((e.origin as { strategy?: string })?.strategy ?? '')}）：${params((e.params as Record<string, number>) ?? {})}`,
+  precheck: (e) => (e.passed ? '预检通过' : `预检拒绝：${((e.reasons as string[]) ?? []).join('；')}`),
   dispatch: (e) => `派发 ${String(e.trial_id)}（第 ${String(e.attempt)} 次尝试）`,
   verdict: (e) =>
     `${String(e.trial_id)} → ${String(e.status)}${e.verdict_kind ? `:${String(e.verdict_kind)}` : ''}${
       e.objective !== undefined && e.objective !== null ? ` · ${fmtNum(e.objective as number, 5)}` : ''
     }`,
+  attempt_verdict: (e) => `${String(e.run_id ?? e.trial_id ?? '')}：${String(e.summary ?? e.decision ?? '')}`,
   online_stop: (e) => `在线停止 ${String(e.trial_id)}：${String(e.message)}`,
-  retry: (e) => `重试 ${String(e.trial_id)}（${String(e.retry_kind)}）`,
+  retry: (e) => `重试 ${String(e.trial_id)}（${String(e.retry_kind ?? e.kind)}）`,
   skip: (e) => `跳过 ${String(e.trial_id)}：${String(e.reason)}`,
   finding: (e) => `[${String(e.agent)}] ${String(e.message)}`,
-  pending: (e) => `待确认 ${String(e.pending_id)}（${String(e.pending_kind)}，来自 ${String(e.source)}）`,
-  confirmation: (e) => `${String(e.pending_id)} ${e.status === 'confirmed' ? '已确认' : '已拒绝'}`,
+  pending: (e) =>
+    `待确认 ${String(e.pending_id)}（${String(e.category ?? e.pending_kind)}，来自 ${String(e.source)}）${e.summary ? `：${String(e.summary)}` : ''}`,
+  confirmation: (e) =>
+    `${String(e.pending_id)} ${e.status === 'confirmed' ? '已确认' : '已拒绝'}${e.linked_campaign_id ? ` → 关联新 campaign ${String(e.linked_campaign_id)}` : ''}`,
   note: (e) => `${String(e.title ?? '说明')}${e.text ? `：${String(e.text).slice(0, 120)}` : ''}`,
   llm_call: (e) => {
     const usage = e.usage as { total_tokens?: number } | undefined
@@ -100,7 +147,7 @@ const EVENT_TEXT: Record<string, (e: CampaignEvent) => string> = {
   retry_skipped: (e) => `不重试 ${String(e.trial_id)}：${String(e.reason ?? '')}`,
   oom_derived: (e) =>
     e.derived
-      ? `${String(e.trial_id)} 显存不足 → 派生 ${String(e.derived)}（${params(e.delta as Record<string, number>)}）`
+      ? `${String(e.trial_id)} 显存不足 → 派生 ${String(e.derived)}（${params((e.delta as Record<string, number>) ?? {})}）`
       : `${String(e.trial_id)} 显存不足，派生的半 batch trial 未通过预检`,
   test_eval: (e) => {
     if (e.status === 'started') return `独立测试集评估开始（${String(e.items)} 个 checkpoint）`
@@ -111,24 +158,40 @@ const EVENT_TEXT: Record<string, (e: CampaignEvent) => string> = {
   },
 }
 
-function EventList({ events }: { events: CampaignEvent[] }) {
+function EventList({ events, onOpenRef }: { events: CampaignEvent[]; onOpenRef?: (ref: EvidenceRef) => void }) {
   if (!events.length) return <EmptyState compact title="暂无事件" />
   return (
     <div style={{ maxHeight: 420, overflowY: 'auto' }}>
       {[...events].reverse().map((e) => (
-        <div key={e.seq} style={{ display: 'flex', gap: 12, padding: '7px 20px', borderTop: '1px solid var(--border)' }}>
+        <div
+          key={e.seq}
+          style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, padding: '7px 20px', borderTop: '1px solid var(--border)' }}
+        >
           <span className="muted mono" style={{ flexShrink: 0 }}>
-            {fmtTime(e.unix_s)}
+            #{e.seq} · {fmtTime(e.unix_s)}
           </span>
-          <Tag style={{ flexShrink: 0 }}>{e.kind}</Tag>
-          <span style={{ minWidth: 0 }}>{(EVENT_TEXT[e.kind] ?? ((x) => JSON.stringify(x).slice(0, 160)))(e)}</span>
+          <Tag style={{ flexShrink: 0, marginInlineEnd: 0 }}>{e.kind}</Tag>
+          {e.source ? (
+            <Tag color="default" style={{ flexShrink: 0, marginInlineEnd: 0 }}>
+              {String(e.source)}
+            </Tag>
+          ) : null}
+          {e.judgment_round ? (
+            <Tag color="cyan" style={{ flexShrink: 0, marginInlineEnd: 0 }}>
+              R{e.judgment_round}
+            </Tag>
+          ) : null}
+          <span style={{ flex: 1, minWidth: 200 }}>
+            {e.summary ? String(e.summary) : (EVENT_TEXT[e.kind] ?? ((x) => JSON.stringify(x).slice(0, 160)))(e)}
+          </span>
+          {onOpenRef && e.evidence_ref ? <EvidenceRefChip evidenceRef={e.evidence_ref} onOpen={onOpenRef} /> : null}
         </div>
       ))}
     </div>
   )
 }
 
-function Overview({ c, events }: { c: Detail; events: CampaignEvent[] }) {
+function Overview({ c, events, onOpenRef }: { c: Detail; events: CampaignEvent[]; onOpenRef: (ref: EvidenceRef) => void }) {
   const noise = c.state.noise
   return (
     <div style={{ display: 'grid', gap: 'calc(24px * var(--s))' }}>
@@ -139,19 +202,29 @@ function Overview({ c, events }: { c: Detail; events: CampaignEvent[] }) {
             value: c.best ? fmtNum(c.best.value, 5) : '—',
             hint: c.best ? `${c.best.trial_id} · ${params(c.best.params)}` : '还没有有效 trial',
           },
-          { label: 'trial', value: `${c.used.trials_started} / ${c.budget.max_trials}`, hint: `有效 ${c.valid} 个 · 尝试 ${c.used.attempts} 次` },
-          { label: '运行时长', value: fmtDuration(c.used.run_s), hint: `预算 ${fmtDuration(c.budget.wall_time_s)}（不含排队）` },
+          {
+            label: 'trial',
+            value: `${c.used.trials_started} / ${c.budget.max_trials}`,
+            hint: `有效 ${c.valid} 个 · 尝试 ${c.used.attempts} 次${c.used.precheck_rejected_count ? ` · 预检拒绝 ${c.used.precheck_rejected_count}` : ''}`,
+          },
+          {
+            label: 'GPU 占卡时长',
+            value: fmtDuration(c.used.total_gpu_s ?? c.used.run_s),
+            hint: `预算 ${fmtDuration(c.budget.wall_time_s)}${c.used.queue_wait_s ? ` · 等锁 ${fmtDuration(c.used.queue_wait_s)}` : ''}`,
+          },
           {
             label: '噪声水平',
             value: noise ? fmtNum(noise.std, 4) : '—',
             hint: noise ? `基线 ${noise.seeds.length} 个 seed：${fmtNum(noise.mean, 5)} ± ${fmtNum(noise.std, 4)}` : '基线完成后计算',
           },
           {
-            label: 'LLM 调用',
-            value: c.spec.llm.enabled ? `${c.state.llm.calls} / ${c.spec.llm.max_calls}` : '未启用',
-            hint: c.state.llm.disabled_reason ?? (c.spec.llm.enabled
-              ? `${c.state.llm.tokens.toLocaleString()}${c.spec.llm.max_total_tokens ? ` / ${c.spec.llm.max_total_tokens.toLocaleString()}` : ''} token`
-              : '规则策略'),
+            label: '策略 / LLM',
+            value: c.spec.strategy?.name ?? 'candidate_list',
+            hint: c.spec.llm.enabled
+              ? `LLM ${c.state.llm.calls}/${c.spec.llm.max_calls}`
+              : c.spec.experiment?.controlled
+                ? '受控对照模式（规则内核）'
+                : '规则策略（LLM 关）',
           },
         ]}
       />
@@ -165,16 +238,26 @@ function Overview({ c, events }: { c: Detail; events: CampaignEvent[] }) {
         ) : null}
       </div>
       <div>
-        <SectionHeader title="事件" description="每次建议、预检、派发、在线停止、Verdict 与 LLM 操作都会记录" />
+        <SectionHeader title="事件时间线" description="包含 seq、来源、判定轮次与可点击的原始证据引用（点击可直接查看文件行）" />
         <Panel>
-          <EventList events={events.slice(-200)} />
+          <EventList events={events.slice(-200)} onOpenRef={onOpenRef} />
         </Panel>
       </div>
     </div>
   )
 }
 
-function Leaderboard({ c, trials, onStop }: { c: Detail; trials: Trial[]; onStop: (tid: string) => void }) {
+function Leaderboard({
+  c,
+  trials,
+  onStop,
+  onInspectTrial,
+}: {
+  c: Detail
+  trials: Trial[]
+  onStop: (tid: string) => void
+  onInspectTrial: (tid: string) => void
+}) {
   const columns: ColumnsType<Trial> = [
     { title: '名次', dataIndex: 'rank', width: 64, render: (r: number | null) => (r ? <span className="num">{r}</span> : <span className="muted">—</span>) },
     {
@@ -192,8 +275,9 @@ function Leaderboard({ c, trials, onStop }: { c: Detail; trials: Trial[]; onStop
               <span className="cell-title">{tid}</span>
             )}
             <span className="cell-sub">
-              {PHASE_TEXT[t.phase]} · {t.origin.strategy}
+              {PHASE_TEXT[t.phase] ?? t.phase} · {t.origin.strategy}
               {t.origin.source === 'llm' || t.origin.source?.startsWith('llm') ? ' · LLM' : ''}
+              {t.origin.source_trial_id ? ` · 复测 ${t.origin.source_trial_id}#${t.origin.repeat_index ?? 1}` : ''}
             </span>
           </div>
         )
@@ -217,8 +301,8 @@ function Leaderboard({ c, trials, onStop }: { c: Detail; trials: Trial[]; onStop
         const label = t.verdict ? t.verdict.status : t.status
         return (
           <Tooltip title={reasons.join('；') || t.skip_reason}>
-            <Space size={4}>
-              <StatusTag status={label} />
+            <Space size={4} wrap>
+              {label === 'early_stop' ? <Tag color="cyan">策略早停</Tag> : <StatusTag status={label} />}
               {t.verdict?.kind ? <Tag>{t.verdict.kind}</Tag> : null}
               {t.attempts.filter((a) => a.cause === 'rollback').length ? (
                 <Tag color="purple">回滚 {t.attempts.filter((a) => a.cause === 'rollback').length}</Tag>
@@ -232,14 +316,21 @@ function Leaderboard({ c, trials, onStop }: { c: Detail; trials: Trial[]; onStop
       },
     },
     {
+      title: '证据 / 操作',
       key: 'act',
-      width: 64,
-      render: (_, t) =>
-        t.status === 'running' || t.status === 'queued' ? (
-          <Popconfirm title={`停止 ${t.trial_id}？`} onConfirm={() => onStop(t.trial_id)} okButtonProps={{ danger: true }}>
-            <Button size="small" danger type="text" icon={<StopOutlined />} aria-label="停止" />
-          </Popconfirm>
-        ) : null,
+      width: 140,
+      render: (_, t) => (
+        <Space size={4}>
+          <Button size="small" type="link" icon={<FileSearchOutlined />} onClick={() => onInspectTrial(t.trial_id)}>
+            尝试 ({t.attempts.length})
+          </Button>
+          {t.status === 'running' || t.status === 'queued' ? (
+            <Popconfirm title={`停止 ${t.trial_id}？`} onConfirm={() => onStop(t.trial_id)} okButtonProps={{ danger: true }}>
+              <Button size="small" danger type="text" icon={<StopOutlined />} aria-label="停止" />
+            </Popconfirm>
+          ) : null}
+        </Space>
+      ),
     },
   ]
   return (
@@ -278,8 +369,12 @@ function ChainCard({ chain, findings }: { chain: DiagnosisChain; findings: Recor
             ))}
           </li>
         ))}
-        <li>建议：{chain.proposal.rationale}（{params(chain.proposal.delta)}）</li>
-        <li>派生 trial {chain.trial_id}，与 {chain.base_trial} 同 seed 配对</li>
+        <li>
+          建议：{chain.proposal.rationale}（{params(chain.proposal.delta)}）
+        </li>
+        <li>
+          派生 trial {chain.trial_id}，与 {chain.base_trial} 同 seed 配对
+        </li>
         <li>结论：{chain.reason}</li>
       </ol>
       <table className="markdown-body" style={{ display: 'table' }}>
@@ -358,48 +453,147 @@ function Diagnosis({ cid }: { cid: string }) {
   )
 }
 
-function Pending({ cid, items, onResolve }: { cid: string; items: PendingItem[]; onResolve: (pid: string, ok: boolean) => void }) {
-  if (!items.length)
-    return (
-      <Panel>
-        <EmptyState title="没有待确认项" description="LLM 发起、会启动训练的操作在这里等待人工确认；确认前不会运行" />
-      </Panel>
-    )
+function Pending({
+  cid,
+  items,
+  onResolve,
+  onRequestIrreversible,
+}: {
+  cid: string
+  items: PendingItem[]
+  onResolve: (pid: string, ok: boolean) => void
+  onRequestIrreversible: () => void
+}) {
   return (
-    <Panel>
-      {[...items].reverse().map((item) => (
-        <div className="pending-card" key={`${cid}-${item.id}`}>
-          <div className="chain-head">
-            <span className="mono">{item.id}</span>
-            <Tag>{item.kind === 'trials' ? '提交 trial' : '启动 campaign'}</Tag>
-            <span className="muted">来自 {item.source} · {fmtTime(item.created_unix_s)}</span>
-            <StatusTag status={item.status} />
-          </div>
-          {item.proposals.map((p, i) => (
-            <div key={i} style={{ marginBottom: 8 }}>
-              <div>
-                <span className="mono">{params(p.delta)}</span>
-                {p.base_trial ? <span className="muted">（基于 {p.base_trial}）</span> : null}
-                {p.precheck.passed ? <Tag color="success" style={{ marginLeft: 8 }}>预检通过</Tag> : <Tag color="error" style={{ marginLeft: 8 }}>预检未通过</Tag>}
+    <div style={{ display: 'grid', gap: 16 }}>
+      <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+        <Button icon={<ExclamationCircleOutlined />} onClick={onRequestIrreversible}>
+          提交不可逆变更 / 清理申请
+        </Button>
+      </div>
+      {!items.length ? (
+        <Panel>
+          <EmptyState
+            title="没有待确认项"
+            description="LLM 发起的训练以及四类不可逆操作（删除/覆盖、扩大配额、更改目标、改动划分）会在此展示影响范围并等待确认"
+          />
+        </Panel>
+      ) : (
+        <Panel>
+          {[...items].reverse().map((item) => {
+            const isIrreversible = item.kind === 'irreversible_operation' || Boolean(item.category)
+            const catMeta = item.category ? IRREVERSIBLE_CATEGORY_LABELS[item.category] : undefined
+            const impact = item.impact_preview
+            const linkedCid = item.linked_campaign_id ?? (item.outcome?.linked_campaign_id as string | undefined)
+            return (
+              <div className="pending-card" key={`${cid}-${item.id}`}>
+                <div className="chain-head">
+                  <span className="mono">{item.id}</span>
+                  {isIrreversible ? (
+                    <Tag color={catMeta?.color ?? 'volcano'}>
+                      {catMeta?.label ?? item.category_label ?? item.category ?? '不可逆操作'}
+                    </Tag>
+                  ) : (
+                    <Tag>{item.kind === 'trials' ? '提交 trial' : '启动 campaign'}</Tag>
+                  )}
+                  {item.operation ? <Tag className="mono">{item.operation}</Tag> : null}
+                  {item.creates_linked_campaign ? <Tag color="purple">确认后创建关联新 campaign</Tag> : null}
+                  <span className="muted">
+                    来自 {item.source} · {fmtTime(item.created_unix_s)}
+                  </span>
+                  <StatusTag status={item.status} />
+                </div>
+
+                {isIrreversible && impact ? (
+                  <div style={{ marginBottom: 12 }}>
+                    <Alert
+                      type={item.status === 'pending_confirmation' ? 'warning' : 'info'}
+                      showIcon
+                      message={impact.summary}
+                      description={impact.recommendation}
+                      style={{ marginBottom: 10 }}
+                    />
+                    <Descriptions size="small" bordered column={{ xs: 1, sm: 2 }}>
+                      {impact.before && Object.keys(impact.before).length ? (
+                        <Descriptions.Item label="变更前 (before)">
+                          <span className="mono">{JSON.stringify(impact.before)}</span>
+                        </Descriptions.Item>
+                      ) : null}
+                      {impact.after && Object.keys(impact.after).length ? (
+                        <Descriptions.Item label="变更后 (after)">
+                          <span className="mono">{JSON.stringify(impact.after)}</span>
+                        </Descriptions.Item>
+                      ) : null}
+                      {impact.affected_trials?.length ? (
+                        <Descriptions.Item label="涉及 Trial">
+                          <span className="mono">{impact.affected_trials.join(', ')}</span>
+                        </Descriptions.Item>
+                      ) : null}
+                      {impact.affected_files?.length ? (
+                        <Descriptions.Item label={`影响路径（${impact.affected_files.length} 项）`}>
+                          <div className="mono" style={{ maxHeight: 96, overflowY: 'auto', fontSize: 12 }}>
+                            {impact.affected_files.map((p) => (
+                              <div key={p}>{p}</div>
+                            ))}
+                          </div>
+                        </Descriptions.Item>
+                      ) : null}
+                      {impact.estimated_bytes ? (
+                        <Descriptions.Item label="预计释放/影响体积">{fmtBytes(impact.estimated_bytes)}</Descriptions.Item>
+                      ) : null}
+                      {linkedCid ? (
+                        <Descriptions.Item label="关联新 Campaign">
+                          <Link to={campaignPath(linkedCid)} className="table-link mono">
+                            <LinkOutlined /> {linkedCid}
+                          </Link>
+                        </Descriptions.Item>
+                      ) : null}
+                    </Descriptions>
+                  </div>
+                ) : null}
+
+                {(item.proposals ?? []).map((p, i) => (
+                  <div key={i} style={{ marginBottom: 8 }}>
+                    <div>
+                      <span className="mono">{params(p.delta)}</span>
+                      {p.base_trial ? <span className="muted">（基于 {p.base_trial}）</span> : null}
+                      {p.precheck.passed ? (
+                        <Tag color="success" style={{ marginLeft: 8 }}>
+                          预检通过
+                        </Tag>
+                      ) : (
+                        <Tag color="error" style={{ marginLeft: 8 }}>
+                          预检未通过
+                        </Tag>
+                      )}
+                    </div>
+                    {p.rationale ? <div className="muted">理由：{p.rationale}</div> : null}
+                    {p.expected ? <div className="muted">预期：{p.expected}</div> : null}
+                    {p.precheck.reasons.length ? <div style={{ color: 'var(--red)' }}>{p.precheck.reasons.join('；')}</div> : null}
+                  </div>
+                ))}
+
+                {item.status === 'pending_confirmation' ? (
+                  <Space>
+                    <Button
+                      type="primary"
+                      icon={<CheckOutlined />}
+                      onClick={() => onResolve(item.id, true)}
+                      disabled={item.kind === 'trials' && !item.proposals.some((p) => p.precheck.passed)}
+                    >
+                      {item.creates_linked_campaign ? '确认并创建关联 Campaign' : '确认执行'}
+                    </Button>
+                    <Button icon={<CloseOutlined />} onClick={() => onResolve(item.id, false)}>
+                      拒绝
+                    </Button>
+                  </Space>
+                ) : null}
               </div>
-              {p.rationale ? <div className="muted">理由（LLM 生成）：{p.rationale}</div> : null}
-              {p.expected ? <div className="muted">预期：{p.expected}</div> : null}
-              {p.precheck.reasons.length ? <div style={{ color: 'var(--red)' }}>{p.precheck.reasons.join('；')}</div> : null}
-            </div>
-          ))}
-          {item.status === 'pending_confirmation' ? (
-            <Space>
-              <Button type="primary" icon={<CheckOutlined />} onClick={() => onResolve(item.id, true)} disabled={item.kind === 'trials' && !item.proposals.some((p) => p.precheck.passed)}>
-                确认运行
-              </Button>
-              <Button icon={<CloseOutlined />} onClick={() => onResolve(item.id, false)}>
-                拒绝
-              </Button>
-            </Space>
-          ) : null}
-        </div>
-      ))}
-    </Panel>
+            )
+          })}
+        </Panel>
+      )}
+    </div>
   )
 }
 
@@ -408,14 +602,19 @@ function Report({ cid, available }: { cid: string; available: boolean }) {
   const queryClient = useQueryClient()
   const [regenerating, setRegenerating] = useState(false)
   const report = useQuery({ queryKey: ['autopilot', cid, 'report', available], queryFn: () => autopilot.report(cid), enabled: available, retry: false })
-  if (!available) return <Panel><EmptyState title="报告尚未生成" description="campaign 结束（完成、停止或预算用完）时自动生成 report.md、leaderboard.csv 与图表" /></Panel>
+  if (!available)
+    return (
+      <Panel>
+        <EmptyState title="报告尚未生成" description="campaign 结束（完成、停止或预算用完）时自动生成 report.md、leaderboard.csv 与图表" />
+      </Panel>
+    )
   if (!report.data) return <Spin />
   const regenerate = async () => {
     setRegenerating(true)
     try {
       await autopilot.regenerateReport(cid)
       await queryClient.invalidateQueries({ queryKey: ['autopilot', cid] })
-      message.success('已按当前规则重新生成报告')
+      message.success('已按当前规则重新生成报告（保留原有 trial / attempt 追溯记录）')
     } catch (e) {
       message.error((e as Error).message)
     } finally {
@@ -428,8 +627,8 @@ function Report({ cid, available }: { cid: string; available: boolean }) {
         <div className="muted mono" style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
           {report.data.path}
         </div>
-        <Tooltip title="按当前规则重新诊断已记录的证据并重写报告；不会启动新的 trial">
-          <Button size="small" loading={regenerating} onClick={regenerate}>
+        <Tooltip title="按当前规则重新诊断已记录的证据并重写报告；不会启动新的 trial，也不改变原有 trial/attempt 索引">
+          <Button size="small" loading={regenerating} onClick={() => void regenerate()}>
             重新生成
           </Button>
         </Tooltip>
@@ -449,22 +648,44 @@ interface EditFormValues {
   llm_max_calls: number
 }
 
+interface IrreversibleFormValues {
+  category: IrreversibleCategory
+  new_metric?: string
+  new_direction?: 'minimize' | 'maximize'
+  new_val_size?: number
+  new_split_seed?: number
+  new_test_size?: number
+  new_max_trials?: number
+  new_wall_time_s?: number
+  new_campaign_id?: string
+  reason?: string
+}
+
 export default function CampaignDetail() {
   const { cid = '' } = useParams()
   const navigate = useNavigate()
   const [search, setSearch] = useSearchParams()
   const tab = search.get('tab') || 'overview'
+  const selectedTrial = search.get('trial')
   const { message } = App.useApp()
   const queryClient = useQueryClient()
   const [editOpen, setEditOpen] = useState(false)
   const [savingEdit, setSavingEdit] = useState(false)
   const [editForm] = Form.useForm<EditFormValues>()
+  const [irrevOpen, setIrrevOpen] = useState(false)
+  const [savingIrrev, setSavingIrrev] = useState(false)
+  const [irrevForm] = Form.useForm<IrreversibleFormValues>()
+  const irrevCategory = Form.useWatch('category', irrevForm)
+  const [activeRef, setActiveRef] = useState<EvidenceRef | null>(null)
   const [streamAnchor, setStreamAnchor] = useState<{ cid: string; since: number } | null>(null)
   const refreshTimer = useRef<number | null>(null)
 
-  useEffect(() => () => {
-    if (refreshTimer.current !== null) window.clearTimeout(refreshTimer.current)
-  }, [])
+  useEffect(
+    () => () => {
+      if (refreshTimer.current !== null) window.clearTimeout(refreshTimer.current)
+    },
+    [],
+  )
 
   const campaign = useQuery({
     queryKey: ['autopilot', cid, 'detail'],
@@ -473,10 +694,15 @@ export default function CampaignDetail() {
   })
   const active = !!campaign.data && ACTIVE_CAMPAIGN.includes(campaign.data.status)
   const trials = useQuery({ queryKey: ['autopilot', cid, 'trials'], queryFn: () => autopilot.trials(cid), refetchInterval: active ? 4000 : false })
+  const pendingQuery = useQuery({
+    queryKey: ['autopilot', cid, 'pending'],
+    queryFn: () => autopilot.pending(cid),
+    refetchInterval: active ? 4000 : false,
+  })
   const events = useQuery({
     queryKey: ['autopilot', cid, 'events'],
     queryFn: async () => {
-      const rows = await autopilot.events(cid)
+      const rows = await autopilot.events(cid, undefined, true)
       setStreamAnchor((prev) => (prev?.cid === cid ? prev : { cid, since: rows.length ? rows[rows.length - 1].seq : 0 }))
       return rows
     },
@@ -507,8 +733,14 @@ export default function CampaignDetail() {
   }
   const resolve = async (pid: string, ok: boolean) => {
     try {
-      await autopilot.resolve(cid, pid, ok)
-      message.success(ok ? '已确认' : '已拒绝')
+      const updated = await autopilot.resolve(cid, pid, ok)
+      const linked = updated.linked_campaign_id ?? (updated.outcome?.linked_campaign_id as string | undefined)
+      if (ok && linked) {
+        message.success(`已确认并创建关联新 campaign：${linked}`)
+        queryClient.invalidateQueries({ queryKey: ['autopilot', 'campaigns'] })
+      } else {
+        message.success(ok ? '已确认' : '已拒绝')
+      }
       refresh()
     } catch (e) {
       message.error((e as Error).message)
@@ -525,7 +757,7 @@ export default function CampaignDetail() {
   const llmEvents = (events.data ?? []).filter(
     (e) => e.kind.startsWith('llm') || (typeof e.source === 'string' && e.source.startsWith('llm')),
   )
-  const pending = c.state.pending ?? []
+  const pending = pendingQuery.data ?? c.state.pending ?? []
   const waiting = pending.filter((p) => p.status === 'pending_confirmation').length
   const editable = c.status === 'draft' || c.status === 'paused'
 
@@ -562,6 +794,135 @@ export default function CampaignDetail() {
     }
   }
 
+  const openIrreversibleModal = () => {
+    irrevForm.setFieldsValue({
+      category: 'change_objective_or_metric',
+      new_metric: c.spec.objective.metric === 'val_angle_mae' ? 'val_loss' : 'val_angle_mae',
+      new_direction: c.spec.objective.direction,
+      new_val_size: Number(c.spec.fixed.val_size ?? 100),
+      new_split_seed: Number(c.spec.fixed.split_seed ?? 42) + 1,
+      new_test_size: Number(c.spec.fixed.test_size ?? 0),
+      new_max_trials: c.spec.budget.max_trials + 5,
+      new_wall_time_s: c.spec.budget.wall_time_s + 3600,
+      new_campaign_id: '',
+      reason: '',
+    })
+    setIrrevOpen(true)
+  }
+
+  const submitIrreversible = async () => {
+    const v = await irrevForm.validateFields()
+    setSavingIrrev(true)
+    try {
+      let payload: Record<string, unknown> = { reason: v.reason || '' }
+      if (v.category === 'change_objective_or_metric') {
+        payload = {
+          ...payload,
+          objective: { metric: v.new_metric ?? 'val_loss', direction: v.new_direction ?? 'minimize' },
+          ...(v.new_campaign_id?.trim() ? { new_campaign_id: v.new_campaign_id.trim() } : {}),
+        }
+      } else if (v.category === 'modify_split_or_test') {
+        payload = {
+          ...payload,
+          fixed: {
+            val_size: v.new_val_size,
+            split_seed: v.new_split_seed,
+            test_size: v.new_test_size,
+          },
+          ...(v.new_campaign_id?.trim() ? { new_campaign_id: v.new_campaign_id.trim() } : {}),
+        }
+      } else if (v.category === 'expand_quota_or_gpu') {
+        payload = {
+          ...payload,
+          budget: {
+            max_trials: v.new_max_trials,
+            wall_time_s: v.new_wall_time_s,
+          },
+        }
+      } else if (v.category === 'delete_or_overwrite') {
+        payload = { ...payload, target_kind: 'checkpoints' }
+      }
+      await autopilot.requestIrreversible(cid, {
+        operation: v.category,
+        category: v.category,
+        payload,
+        source: 'console',
+      })
+      message.success('已生成待确认项与影响范围预览，请在「待确认」中审批')
+      setIrrevOpen(false)
+      setSearch({ tab: 'pending' })
+      refresh()
+    } catch (e) {
+      message.error((e as Error).message)
+    } finally {
+      setSavingIrrev(false)
+    }
+  }
+
+  const inspectTrial = (tid: string) => {
+    setSearch({ tab: 'attempts', trial: tid })
+  }
+
+  const groupId = c.experiment?.group_id ?? c.spec.experiment?.group_id
+  const arm = c.experiment?.arm ?? c.spec.experiment?.arm
+  const parentCid = c.lineage?.parent_campaign_id ?? c.spec.lineage?.parent_campaign_id
+
+  const tabItems = [
+    { key: 'overview', label: tabLabel(<DashboardOutlined />, '概览'), children: <Overview c={c} events={events.data ?? []} onOpenRef={setActiveRef} /> },
+    {
+      key: 'trials',
+      label: tabLabel(<TrophyOutlined />, '排行榜'),
+      children: <Leaderboard c={c} trials={trials.data ?? []} onStop={(tid) => void stopTrial(tid)} onInspectTrial={inspectTrial} />,
+    },
+    {
+      key: 'attempts',
+      label: tabLabel(<HistoryOutlined />, '证据与尝试回放'),
+      children: (
+        <AttemptInspector
+          cid={cid}
+          trials={trials.data ?? []}
+          selectedTrialId={selectedTrial}
+          onSelectTrial={(tid) => setSearch({ tab: 'attempts', trial: tid })}
+          onOpenRef={setActiveRef}
+        />
+      ),
+    },
+    { key: 'diagnosis', label: tabLabel(<BulbOutlined />, '诊断链'), children: <Diagnosis cid={cid} /> },
+    {
+      key: 'pending',
+      label: tabLabel(<AuditOutlined />, '待确认', waiting),
+      children: <Pending cid={cid} items={pending} onResolve={(pid, ok) => void resolve(pid, ok)} onRequestIrreversible={openIrreversibleModal} />,
+    },
+    ...(groupId
+      ? [
+          {
+            key: 'comparison',
+            label: tabLabel(<FundOutlined />, '配对对照'),
+            children: <ComparisonView groupId={groupId} />,
+          },
+        ]
+      : []),
+    {
+      key: 'llm',
+      label: tabLabel(<RobotOutlined />, 'LLM 操作记录'),
+      children: (
+        <Panel>
+          <EventList events={llmEvents} onOpenRef={setActiveRef} />
+        </Panel>
+      ),
+    },
+    { key: 'report', label: tabLabel(<FileTextOutlined />, '报告'), children: <Report cid={cid} available={c.report_available} /> },
+    {
+      key: 'config',
+      label: tabLabel(<SettingOutlined />, '配置'),
+      children: (
+        <Panel padded>
+          <pre className="json-view">{JSON.stringify({ spec: c.spec, provenance: c.state.provenance }, null, 2)}</pre>
+        </Panel>
+      ),
+    },
+  ]
+
   return (
     <div>
       <div className="run-header">
@@ -573,13 +934,24 @@ export default function CampaignDetail() {
             <div className="run-title-row">
               <h2 className="run-title">{c.title || c.campaign_id}</h2>
               <StatusTag status={c.status} />
+              {arm ? <Tag color={ARM_LABELS[arm]?.color}>{ARM_LABELS[arm]?.label ?? arm}</Tag> : null}
             </div>
             <div className="run-meta">
               <span>{c.campaign_id}</span>
               <span>{c.mode === 'formal' ? '正式' : '联调'}</span>
-              <span>阶段：{PHASE_TEXT[c.phase]}</span>
+              <span>策略：{STRATEGY_LABELS[c.spec.strategy?.name] ?? c.spec.strategy?.name}</span>
+              <span>阶段：{PHASE_TEXT[c.phase] ?? c.phase}</span>
               <span>目标：{c.objective.metric}</span>
-              {c.created_by === 'llm' ? <span>LLM 创建</span> : null}
+              {groupId ? (
+                <Link to={comparePath(groupId)} className="table-link">
+                  <ExperimentOutlined /> 配对组 {groupId}
+                </Link>
+              ) : null}
+              {parentCid ? (
+                <Link to={campaignPath(parentCid)} className="table-link">
+                  <LinkOutlined /> 源自 {parentCid}
+                </Link>
+              ) : null}
               {c.started_unix_s ? <span>开始于 {fmtTime(c.started_unix_s)}</span> : null}
             </div>
           </div>
@@ -588,23 +960,26 @@ export default function CampaignDetail() {
           <Button icon={<MessageOutlined />} onClick={() => navigate(`/autopilot/assistant?campaign=${encodeURIComponent(cid)}`)}>
             助手
           </Button>
+          <Button icon={<ExclamationCircleOutlined />} onClick={openIrreversibleModal}>
+            不可逆变更
+          </Button>
           {editable ? (
             <Button icon={<EditOutlined />} onClick={openEdit}>
               编辑配置
             </Button>
           ) : null}
           {c.status === 'draft' || c.status === 'paused' ? (
-            <Button type="primary" icon={<CaretRightOutlined />} onClick={() => act(c.status === 'draft' ? 'start' : 'resume')}>
+            <Button type="primary" icon={<CaretRightOutlined />} onClick={() => void act(c.status === 'draft' ? 'start' : 'resume')}>
               {c.status === 'draft' ? '启动' : '继续'}
             </Button>
           ) : null}
           {c.status === 'running' ? (
-            <Button icon={<PauseOutlined />} onClick={() => act('pause')}>
+            <Button icon={<PauseOutlined />} onClick={() => void act('pause')}>
               暂停
             </Button>
           ) : null}
           {['draft', 'paused', 'running', 'pausing'].includes(c.status) ? (
-            <Popconfirm title="停止 campaign？" description="正在运行的 trial 会先保存断点再停止，然后生成报告。" onConfirm={() => act('stop')} okButtonProps={{ danger: true }}>
+            <Popconfirm title="停止 campaign？" description="正在运行的 trial 会先保存断点再停止，然后生成报告。" onConfirm={() => void act('stop')} okButtonProps={{ danger: true }}>
               <Button danger icon={<StopOutlined />}>
                 停止
               </Button>
@@ -618,45 +993,28 @@ export default function CampaignDetail() {
           style={{ marginBottom: 16 }}
           type="warning"
           showIcon
-          message={`${waiting} 个 LLM 发起的启动训练请求等待确认`}
-          action={<Button size="small" onClick={() => setSearch({ tab: 'pending' })}>查看</Button>}
+          message={`${waiting} 个待确认项等待操作者审批（含影响范围预览）`}
+          action={
+            <Button size="small" onClick={() => setSearch({ tab: 'pending' })}>
+              查看并审批
+            </Button>
+          }
         />
       ) : null}
       <Tabs
         activeKey={tab}
-        onChange={(k) => setSearch({ tab: k })}
-        items={[
-          { key: 'overview', label: tabLabel(<DashboardOutlined />, '概览'), children: <Overview c={c} events={events.data ?? []} /> },
-          { key: 'trials', label: tabLabel(<TrophyOutlined />, '排行榜'), children: <Leaderboard c={c} trials={trials.data ?? []} onStop={stopTrial} /> },
-          { key: 'diagnosis', label: tabLabel(<BulbOutlined />, '诊断链'), children: <Diagnosis cid={cid} /> },
-          { key: 'pending', label: tabLabel(<AuditOutlined />, '待确认', waiting), children: <Pending cid={cid} items={pending} onResolve={resolve} /> },
-          {
-            key: 'llm',
-            label: tabLabel(<RobotOutlined />, 'LLM 操作记录'),
-            children: (
-              <Panel>
-                <EventList events={llmEvents} />
-              </Panel>
-            ),
-          },
-          { key: 'report', label: tabLabel(<FileTextOutlined />, '报告'), children: <Report cid={cid} available={c.report_available} /> },
-          {
-            key: 'config',
-            label: tabLabel(<SettingOutlined />, '配置'),
-            children: (
-              <Panel padded>
-                <pre className="json-view">{JSON.stringify({ spec: c.spec, provenance: c.state.provenance }, null, 2)}</pre>
-              </Panel>
-            ),
-          },
-        ]}
+        onChange={(k) => setSearch(k === 'attempts' && selectedTrial ? { tab: k, trial: selectedTrial } : { tab: k })}
+        items={tabItems}
       />
+
+      <EvidenceDrawer cid={cid} evidenceRef={activeRef} onClose={() => setActiveRef(null)} />
+
       <Modal
         open={editOpen}
         title="编辑 campaign 配置"
         okText="保存"
         confirmLoading={savingEdit}
-        onOk={saveEdit}
+        onOk={() => void saveEdit()}
         onCancel={() => setEditOpen(false)}
       >
         <Form form={editForm} layout="vertical">
@@ -680,6 +1038,85 @@ export default function CampaignDetail() {
           </Form.Item>
           <Form.Item name="llm_max_calls" label="LLM 最大调用次数" rules={[{ required: true }]}>
             <InputNumber min={0} max={30} style={{ width: '100%' }} />
+          </Form.Item>
+        </Form>
+      </Modal>
+
+      <Modal
+        open={irrevOpen}
+        title="提交不可逆操作申请（生成待确认项与影响范围）"
+        okText="提交待确认"
+        confirmLoading={savingIrrev}
+        onOk={() => void submitIrreversible()}
+        onCancel={() => setIrrevOpen(false)}
+      >
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 14 }}
+          message="此申请不会立即修改数据或实验"
+          description="提交后将在「待确认」面板展示影响范围；对已开跑实验更改目标或划分，确认后会创建关联的新 campaign 以保留原记录可追溯。"
+        />
+        <Form form={irrevForm} layout="vertical">
+          <Form.Item name="category" label="不可逆操作类别" rules={[{ required: true }]}>
+            <Select
+              options={Object.entries(IRREVERSIBLE_CATEGORY_LABELS).map(([k, v]) => ({
+                value: k,
+                label: v.label,
+              }))}
+            />
+          </Form.Item>
+          {irrevCategory === 'change_objective_or_metric' ? (
+            <>
+              <Form.Item name="new_metric" label="新目标指标">
+                <Select
+                  options={[
+                    { value: 'val_angle_mae', label: 'val_angle_mae' },
+                    { value: 'val_loss', label: 'val_loss' },
+                  ]}
+                />
+              </Form.Item>
+              <Form.Item name="new_direction" label="优化方向">
+                <Select
+                  options={[
+                    { value: 'minimize', label: 'minimize（越低越好）' },
+                    { value: 'maximize', label: 'maximize（越高越好）' },
+                  ]}
+                />
+              </Form.Item>
+              <Form.Item name="new_campaign_id" label="关联新 campaign_id（可选）">
+                <Input placeholder="留空自动生成" />
+              </Form.Item>
+            </>
+          ) : null}
+          {irrevCategory === 'modify_split_or_test' ? (
+            <>
+              <Form.Item name="new_val_size" label="新验证集条数">
+                <InputNumber min={1} style={{ width: '100%' }} />
+              </Form.Item>
+              <Form.Item name="new_split_seed" label="新划分种子">
+                <InputNumber min={0} style={{ width: '100%' }} />
+              </Form.Item>
+              <Form.Item name="new_test_size" label="新测试集条数">
+                <InputNumber min={0} style={{ width: '100%' }} />
+              </Form.Item>
+              <Form.Item name="new_campaign_id" label="关联新 campaign_id（可选）">
+                <Input placeholder="留空自动生成" />
+              </Form.Item>
+            </>
+          ) : null}
+          {irrevCategory === 'expand_quota_or_gpu' ? (
+            <>
+              <Form.Item name="new_max_trials" label="扩大后 max_trials">
+                <InputNumber min={1} max={500} style={{ width: '100%' }} />
+              </Form.Item>
+              <Form.Item name="new_wall_time_s" label="扩大后总时长（秒）">
+                <InputNumber min={60} style={{ width: '100%' }} />
+              </Form.Item>
+            </>
+          ) : null}
+          <Form.Item name="reason" label="变更理由 / 备注">
+            <Input.TextArea rows={2} placeholder={`例如：${formatParams(c.spec.baseline)} 基线下切换目标指标复核`} />
           </Form.Item>
         </Form>
       </Modal>

@@ -5,7 +5,7 @@ from __future__ import annotations
 import statistics
 
 from ..evidence import WARMUP_STEPS
-from .base import Finding, Specialist, cite
+from .base import Finding, Specialist, cite, trial_metrics_view
 
 PROTOCOL = (f"同一数据划分（campaign 固定的 split 文件）；吞吐去掉前 {WARMUP_STEPS} 步预热；"
             "前向/反向/优化器用 CUDA event 计时；受温度或功耗限制的 trial 不比较计时")
@@ -17,7 +17,7 @@ def noise(evidence) -> dict | None:
     values = [evidence.objective(t) for t in trials]
     if len(values) < 2:
         return None
-    throughputs = [evidence.summary(t).get("throughput_sps") for t in trials]
+    throughputs = [trial_metrics_view(evidence, t).get("throughput_sps") for t in trials]
     throughputs = [v for v in throughputs if v]
     mean_tp = statistics.fmean(throughputs) if throughputs else None
     return {
@@ -48,7 +48,7 @@ class Benchmark(Specialist):
             message += f"；吞吐变异系数 {cv:.1%}"
         findings = [Finding(
             id=f"{self.name}:noise_level", agent=self.name, kind="noise_level", severity="info", message=message,
-            evidence=[cite(trials[tid], evidence.summary(trials[tid]), level["metric"], value, source="result")
+            evidence=[cite(trials[tid], trial_metrics_view(evidence, trials[tid]), level["metric"], value, source="result")
                       for tid, value in zip(level["trial_ids"], level["values"])],
             data={**level, "protocol": PROTOCOL})]
         hashes = {((t.get("result") or {}).get("data") or {}).get("val_hash") for t in trials.values()}

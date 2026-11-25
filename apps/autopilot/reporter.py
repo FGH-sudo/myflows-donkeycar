@@ -12,15 +12,47 @@ from apps.common.datasets import DEFAULT_DATA
 from apps.train.common.outcome import FAILURE_CATEGORIES, categorized_failure
 
 from .evidence import effective_lr, effective_params
-from .files import write_json
+from .files import read_json, write_json
 from .planner import confirm_seeds
 from .spec import MODES, SPECIALISTS
 
-PHASE_NAMES = {"baseline": "基线", "explore": "探索", "exploit": "利用", "confirm": "确认", "done": "完成"}
+PHASE_NAMES = {"baseline": "基线", "explore": "探索", "exploit": "利用", "confirm": "确认",
+               "reproduction": "复现", "done": "完成"}
 LEADERBOARD_FIELDS = ("rank", "trial_id", "phase", "origin", "lr", "lr_effective", "batch", "freeze_stages", "num_workers",
-                      "seed", "objective",
+                      "seed", "objective", "val_angle_mae_final",
                       "val_loss", "throughput_sps", "data_share", "gpu_util_median", "mem_peak_mb", "verdict",
                       "reason", "run_dir")
+
+
+def _last_epoch_mae(trial: dict) -> float | None:
+    metrics = (trial.get("result") or {}).get("metrics") or {}
+    val = metrics.get("val_angle_mae_final")
+    if isinstance(val, (int, float)) and math.isfinite(val):
+        return float(val)
+    for row in reversed((trial.get("result") or {}).get("epochs") or []):
+        v = row.get("val_angle_mae")
+        if isinstance(v, (int, float)) and math.isfinite(v):
+            return float(v)
+    return None
+
+
+def render_irreversible_impact(item: dict) -> str:
+    """Format one irreversible pending-confirmation item and its impact preview as a concise markdown block."""
+    impact = item.get("impact_preview") or {}
+    category = item.get("category") or item.get("kind") or "irreversible_operation"
+    op = item.get("operation") or item.get("kind") or "—"
+    status = item.get("status") or "pending_confirmation"
+    scope = impact.get("summary") or impact.get("scope") or item.get("reason") or "未提供影响范围摘要"
+    targets = impact.get("targets") or impact.get("affected_paths") or impact.get("affected_fields") or []
+    lines = [
+        f"- 待确认项 `{item.get('id', '—')}`（类别 `{category}` · 操作 `{op}` · 状态 `{status}`）：{scope}",
+    ]
+    if targets:
+        preview = ", ".join(str(t) for t in targets[:8]) + ("…" if len(targets) > 8 else "")
+        lines.append(f"  - 影响范围：{preview}")
+    if item.get("linked_campaign_id"):
+        lines.append(f"  - 确认后生成的关联新 campaign：`{item['linked_campaign_id']}`")
+    return "\n".join(lines)
 
 
 def failure_table(trials):
@@ -93,6 +125,7 @@ def leaderboard(ev) -> list[dict]:
             "freeze_stages": params.get("freeze_stages", (ev.spec.get("fixed") or {}).get("freeze_stages", 0))
             if _transfer(ev) else None,
             "num_workers": params.get("num_workers"), "seed": params.get("seed"), "objective": ev.objective(trial),
+            "val_angle_mae_final": _last_epoch_mae(trial),
             "val_loss": metrics.get("val_loss"), "throughput_sps": summary.get("throughput_sps"),
             "data_share": summary.get("data_share"), "gpu_util_median": summary.get("gpu_util_median"),
             "mem_peak_mb": summary.get("mem_peak_mb"), "verdict": status, "reason": reason,
@@ -108,39 +141,83 @@ def confirmation(ev) -> dict:
     seeds = plan.get("seeds") or confirm_seeds(ev.spec)
     noise = ev.state.get("noise") or {}
     baseline_by_seed = {}
+    baseline_final_by_seed = {}
     for t in ev.valid():
         seed = t["params"].get("seed")
         if seed in seeds and ev.is_baseline(t):
             baseline_by_seed.setdefault(seed, ev.objective(t))
+            fm = _last_epoch_mae(t)
+            if fm is not None:
+                baseline_final_by_seed.setdefault(seed, fm)
     out = {"seeds": seeds, "noise_std": noise.get("std"), "baseline": {}, "candidates": [], "note": plan.get("note")}
     out["baseline"]["values"] = baseline_by_seed
+    out["baseline"]["final_values"] = baseline_final_by_seed
     out["baseline"]["mean"], out["baseline"]["std"] = _mean_std(list(baseline_by_seed.values()))
+    out["baseline"]["final_mean"], _ = _mean_std(list(baseline_final_by_seed.values()))
     for item in plan.get("candidates") or []:
         values = {}
+        final_values = {}
         for t in ev.trials:
             if t.get("phase") == "confirm" and (t.get("origin") or {}).get("base_trial") == item["trial_id"]:
                 actual = effective_params(t)
-                if ((t.get("verdict") or {}).get("status") == "valid"
-                        and all(actual.get(k) == v for k, v in item["params"].items())):
+                verdict = t.get("verdict") or {}
+                eligible = verdict["ranking_eligible"] if "ranking_eligible" in verdict else (verdict.get("status") == "valid")
+                if eligible and all(actual.get(k) == v for k, v in item["params"].items()):
                     values[t["params"]["seed"]] = ev.objective(t)
+                    fm = _last_epoch_mae(t)
+                    if fm is not None:
+                        final_values[t["params"]["seed"]] = fm
         diffs = [values[s] - baseline_by_seed[s] for s in seeds if s in values and s in baseline_by_seed]
         mean, std = _mean_std(list(values.values()))
+        final_mean, _ = _mean_std(list(final_values.values()))
         dmean, dstd = _mean_std(diffs)
         complete = len(values) == len(seeds) and len(diffs) == len(seeds)
         improvement = None if dmean is None else (-dmean if ev.minimize else dmean)
         if not complete:
-            verdict = "未确认（确认运行不完整）"
+            verdict_text = "未确认（确认运行不完整）"
         elif noise.get("std") is None:
-            verdict = "无法判断（缺少基线噪声水平）"
+            verdict_text = "无法判断（缺少基线噪声水平）"
         elif improvement is not None and improvement > noise["std"]:
-            verdict = "显著优于人工基线（提升大于基线 seed 间标准差）"
+            verdict_text = "显著优于人工基线（提升大于基线 seed 间标准差）"
         elif improvement is not None and improvement > 0:
-            verdict = "与基线无显著差别（提升小于基线 seed 间标准差）"
+            verdict_text = "与基线无显著差别（提升小于基线 seed 间标准差）"
         else:
-            verdict = "未超过人工基线"
-        out["candidates"].append({**item, "values": values, "mean": mean, "std": std, "diffs": diffs,
-                                  "diff_mean": dmean, "diff_std": dstd, "improvement": improvement,
-                                  "complete": complete, "verdict": verdict})
+            verdict_text = "未超过人工基线"
+        out["candidates"].append({**item, "values": values, "final_values": final_values, "mean": mean, "std": std,
+                                  "final_mean": final_mean, "diffs": diffs, "diff_mean": dmean, "diff_std": dstd,
+                                  "improvement": improvement, "complete": complete, "verdict": verdict_text})
+    if out["candidates"]:
+        best_cand = min(
+            out["candidates"],
+            key=lambda c: (
+                c["mean"] if (c["mean"] is not None and ev.minimize)
+                else (-c["mean"] if c["mean"] is not None else float("inf"))
+            ),
+        )
+        out["recommended"] = {
+            "is_baseline": False,
+            "trial_id": best_cand["trial_id"],
+            "params": best_cand["params"],
+            "values": best_cand["values"],
+            "final_values": best_cand["final_values"],
+            "mean": best_cand["mean"],
+            "std": best_cand["std"],
+            "final_mean": best_cand["final_mean"],
+            "complete": bool(len(best_cand["values"]) == len(seeds) and len(seeds) > 0),
+        }
+    else:
+        base_cfg = ev.spec["baseline"]
+        out["recommended"] = {
+            "is_baseline": True,
+            "trial_id": "baseline",
+            "params": {"lr": base_cfg["lr"], "batch": base_cfg["batch"], "num_workers": base_cfg["num_workers"]},
+            "values": baseline_by_seed,
+            "final_values": baseline_final_by_seed,
+            "mean": out["baseline"]["mean"],
+            "std": out["baseline"]["std"],
+            "final_mean": out["baseline"]["final_mean"],
+            "complete": bool(len(baseline_by_seed) == len(seeds) and len(seeds) > 0),
+        }
     return out
 
 
@@ -233,15 +310,18 @@ def _figures(ev, out_dir: Path) -> list[str]:
         plt.close(fig)
         paths.append(path.name)
         fig, ax = plt.subplots(figsize=(8, 3.6))
+        plotted_curves = False
         for t in valid[:12]:
             run_dir = (t.get("attempts") or [{}])[-1].get("run_dir")
             rows = [r for r in read_jsonl(Path(run_dir) / "metrics.jsonl") if r.get("kind") == "epoch"] if run_dir else []
             if rows:
                 ax.plot([r["epoch"] for r in rows], [r.get("val_angle_mae") or r.get("val_loss") for r in rows],
                         marker="o", label=t["trial_id"])
+                plotted_curves = True
         ax.set_xlabel("epoch")
         ax.set_ylabel(ev.metric)
-        ax.legend(fontsize=7, ncol=4)
+        if plotted_curves:
+            ax.legend(fontsize=7, ncol=4)
         fig.tight_layout()
         path = out_dir / "curves.png"
         fig.savefig(path, dpi=120)
@@ -279,7 +359,7 @@ def write(ev, store, *, llm_events: list[dict] | None = None, specialists_status
     write_json(report_dir / "confirmation.json", confirm)
     from .scheduler import budget_state
 
-    used = budget_state(ev.trials)
+    used = budget_state(ev.trials, state=state, spec=spec)
     fixed = spec["fixed"]
     split = (state.get("provenance") or {}).get("split") or {}
     code = (state.get("provenance") or {}).get("code") or {}
@@ -307,12 +387,33 @@ def write(ev, store, *, llm_events: list[dict] | None = None, specialists_status
                                         for n, (ok, why) in (specialists_status or {}).items()),
               f"- 吞吐参数沿用：{state.get('adopted') or '无'}", ""]
     lines += ["## 2. 预算与实际用量", "",
-              f"| 项目 | 预算 | 实际 |", "| --- | --- | --- |",
+              "| 项目 | 预算 | 实际 |", "| --- | --- | --- |",
               f"| trial 数 | {spec['budget']['max_trials']} | {used['trials_started']}（尝试 {used['attempts']} 次） |",
-              f"| 总运行时长（不含排队） | {spec['budget']['wall_time_s']:.0f} s | {used['run_s']:.0f} s |",
+              f"| 训练 GPU 运行时长（含失败与重试，不含排队） | {spec['budget']['wall_time_s']:.0f} s | {used['gpu_run_s']:.1f} s |",
+              f"| 排队等锁时长（单列） | — | {used['queue_wait_s']:.1f} s |",
+              f"| 独立评测占卡时长（单列并计入总额） | {spec['budget'].get('eval_seconds_budget') or '—'} | {used['eval_gpu_s']:.1f} s |",
+              f"| 总 GPU 时长（训练 + 独立评测） | — | {used['total_gpu_s']:.1f} s |",
               f"| 单 trial 上限 | {spec['budget']['trial_timeout_s']:.0f} s | — |",
+              f"| 预检拒绝候选名额（0 GPU 秒） | — | {used['precheck_rejected_count']} 个 |",
               f"| 基础设施失败重试 | {spec['budget']['max_retries']} 次 | "
-              f"{sum(max(0, len(t.get('attempts') or []) - 1) for t in ev.trials)} 次 |", ""]
+              f"{sum(1 for t in ev.trials for a in t.get('attempts') or [] if a.get('cause') == 'retry')} 次 |"]
+    if spec["budget"].get("search_trial_budget") is not None or spec["budget"].get("confirm_trial_budget") is not None:
+        s_lim = spec["budget"].get("search_trial_budget")
+        s_sec = spec["budget"].get("search_seconds_budget")
+        c_lim = spec["budget"].get("confirm_trial_budget")
+        c_sec = spec["budget"].get("confirm_seconds_budget")
+        lines += [
+            f"| 搜索阶段配额（显式分离） | {s_lim if s_lim is not None else '—'} 候选 / {f'{s_sec:.0f} s' if s_sec is not None else '—'} | "
+            f"{used['search_used_slots']} 名额 / {used['search_run_s']:.1f} s |",
+            f"| 确认阶段预留（显式分离） | {c_lim if c_lim is not None else '—'} trial / {f'{c_sec:.0f} s' if c_sec is not None else '—'} | "
+            f"{used['confirm_used_trials']} trial / {used['confirm_run_s']:.1f} s |",
+        ]
+    lines.append("")
+    if state.get("budget_rejections"):
+        lines += ["预检拒绝的候选（已扣名额，0 GPU 秒）：", ""]
+        for item in state["budget_rejections"]:
+            lines.append(f"- `{item.get('strategy', '—')}` {item.get('params')}：{'；'.join(item.get('reasons') or [])}（0 s）")
+        lines.append("")
     skipped = [t for t in ev.trials if t.get("status") == "skipped"]
     if skipped:
         lines += ["跳过的 trial：", ""] + [f"- {t['trial_id']}：{t.get('skip_reason')}" for t in skipped] + [""]
@@ -413,6 +514,74 @@ def write(ev, store, *, llm_events: list[dict] | None = None, specialists_status
         lines.append("")
     for section in sections or []:
         lines += [section.rstrip(), ""]
+    # Feedback reordering audit log (Experiment A)
+    reorders = state.get("feedback_reorders") or []
+    if reorders:
+        actual_reorders = sum(1 for r in reorders if r.get("reordered"))
+        lines += [
+            "### 逐轮反馈改序记录", "",
+            f"共记录 {len(reorders)} 次探索选择，其中实际改变冻结顺序 **{actual_reorders}** 次。", "",
+            "| 步次 | 改序 | 规则 | 原序下一项 | 实际选择 | 依据 Finding | 原因 |",
+            "| ---: | --- | --- | --- | --- | --- | --- |",
+        ]
+        for r in reorders:
+            fids = ", ".join(r.get("finding_ids") or []) or "—"
+            lines.append(
+                f"| {r.get('step_index')} | {'是' if r.get('reordered') else '否'} | `{r.get('rule')}` | "
+                f"{_params_text(r.get('original_next') or {})} | {_params_text(r.get('chosen') or {})} | "
+                f"{fids} | {str(r.get('reason') or '')[:90]} |"
+            )
+        lines.append("")
+
+    # Per-attempt structured verdict & evidence citations (consumes @evidence's attempt_verdict.json when present)
+    attempt_rows = []
+    for trial in ev.trials:
+        for attempt in trial.get("attempts") or []:
+            run_dir = Path(attempt["run_dir"]) if attempt.get("run_dir") else store.attempt_dir(trial["trial_id"], attempt["attempt"])
+            av = read_json(run_dir / "attempt_verdict.json")
+            if av:
+                cites = (av.get("observation") or {}).get("citations") or []
+                cite_txt = "；".join(
+                    f"`{c.get('file')}`" + (f" (step={c['step']})" if c.get("step") is not None else "")
+                    + (f" (L{c['line']})" if c.get("line") is not None else "")
+                    for c in cites[:3]
+                ) or "—"
+                dec = (av.get("decision") or {}).get("verdict") or "—"
+                ver_status = (av.get("verification") or {}).get("status") or "—"
+                unk = ", ".join(str(u.get("field")) for u in (av.get("unknowns") or [])) or "—"
+                rb = av.get("rollback_target")
+                rb_txt = f"step {rb.get('target_step')}" if isinstance(rb, dict) and rb.get("target_step") is not None else "—"
+                attempt_rows.append((trial["trial_id"], attempt["attempt"], dec, ver_status, unk, rb_txt, cite_txt))
+    if attempt_rows:
+        lines += [
+            "### 逐次尝试判定与证据引用", "",
+            "| trial | attempt | Critic 判定 | Verifier 状态 | 未知项 | 回滚目标 | 原始证据引用 |",
+            "| --- | ---: | --- | --- | --- | --- | --- |",
+        ]
+        for tid, ano, dec, ver_status, unk, rb_txt, cite_txt in attempt_rows:
+            lines.append(f"| {tid} | {ano} | {dec} | {ver_status} | {unk} | {rb_txt} | {cite_txt} |")
+        lines.append("")
+
+    # Pending / resolved irreversible-operation impact previews
+    pending_items = [p for p in (state.get("pending") or []) if p.get("kind") == "irreversible_operation" or p.get("impact_preview")]
+    if pending_items:
+        lines += ["### 不可逆操作待确认与影响范围", ""]
+        formatted = None
+        try:
+            from . import state as state_mod
+
+            formatter = getattr(state_mod, "format_pending_impact_markdown", None)
+            if callable(formatter):
+                formatted = formatter(pending_items)
+        except Exception:
+            formatted = None
+        if formatted:
+            lines += list(formatted) + [""]
+        else:
+            for item in pending_items:
+                lines.append(render_irreversible_impact(item))
+            lines.append("")
+
     lines += ["## 6. 最佳配置与确认", ""]
     noise = state.get("noise") or {}
     if noise:

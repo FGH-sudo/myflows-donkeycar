@@ -85,9 +85,10 @@ class RuleRefine:
                         if shift is not None and spread is not None and gain is not None
                         else "精度有变化且没有基线噪声可比，不沿用"))
                 elif gain is not None and gain >= threshold:
-                    adopted = ev.state.setdefault("adopted", {})
-                    for key, value in (origin.get("delta") or {}).items():
-                        adopted[key] = value
+                    if not (ev.spec.get("experiment") or {}).get("controlled"):
+                        adopted = ev.state.setdefault("adopted", {})
+                        for key, value in (origin.get("delta") or {}).items():
+                            adopted[key] = value
                     chain.update(decision="adopted", reason=f"吞吐提升 {gain:+.1%}（阈值 {threshold:.0%}），"
                                  f"{'精度逐位不变' if same else '精度有变化（见指标）'}；后续 trial 沿用 "
                                  + "、".join(f"{k}={v}" for k, v in (origin.get('delta') or {}).items()))

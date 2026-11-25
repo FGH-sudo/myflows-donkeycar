@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .base import Finding, Proposal, Specialist, cite
+from .base import Finding, Proposal, Specialist, cite, trial_metrics_view
 
 DATA_SHARE = 0.3
 DATA_BOUND_UTIL = 50.0
@@ -31,11 +31,11 @@ class GpuMonitor(Specialist):
         for trial in evidence.finished():
             verdict = trial.get("verdict") or {}
             if verdict.get("status") == "failed" and verdict.get("kind") in ("hang", "timeout"):
-                findings += self._paging(trial, evidence.summary(trial))
+                findings += self._paging(trial, trial_metrics_view(evidence, trial))
                 continue
             if verdict.get("status") not in ("valid", "invalid"):
                 continue
-            summary = evidence.summary(trial)
+            summary = trial_metrics_view(evidence, trial)
             if not summary.get("steps"):
                 continue
             tid = trial["trial_id"]

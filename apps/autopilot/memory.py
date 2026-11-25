@@ -1,19 +1,22 @@
-"""AutoPilot Memory (spec §6.4): working memory, trial registry, event log and the knowledge store.
+"""AutoPilot Memory (spec §6.4): working memory, trial registry, event log, per-attempt verdicts,
+and the knowledge store (including isolated snapshots for controlled comparisons).
 
 Layout (``runs/autopilot``)::
 
-    knowledge.jsonl                      reusable facts (not in git)
-    <campaign_id>/campaign.json          spec + working memory
-    <campaign_id>/events.jsonl           every proposal, precheck, dispatch, verdict, LLM action ...
-    <campaign_id>/trials/<id>/trial.json trial record (attempts, verdict, summary)
-    <campaign_id>/trials/<id>/attempt-<n>/  run directory of one attempt (written by apps.train)
-    <campaign_id>/report/                report.md, leaderboard.csv, figures/
+    knowledge.jsonl                             reusable facts (not in git)
+    <campaign_id>/campaign.json                 spec + working memory
+    <campaign_id>/events.jsonl                  every proposal, precheck, dispatch, verdict, LLM action ...
+    <campaign_id>/trials/<id>/trial.json        trial record (attempts, verdict, summary)
+    <campaign_id>/trials/<id>/attempt-<n>/      run directory of one attempt (written by apps.train)
+        attempt_verdict.json                    versioned per-attempt judgment & evidence record
+    <campaign_id>/report/                       report.md, leaderboard.csv, figures/
 
 Every JSON write goes through a temporary file and ``os.replace``.
 """
 
 from __future__ import annotations
 
+import os
 import re
 import threading
 import time
@@ -22,17 +25,103 @@ from pathlib import Path
 
 from MyFlows.distributed.sync import max_socket_resnet_width
 
-from .files import append_jsonl, read_json, read_jsonl, write_json
+from .evidence import ATTEMPT_VERDICT_FILENAME, make_evidence_ref, make_run_id, parse_run_id
+from .files import append_jsonl, read_json, read_jsonl, replace, write_json
+from .provenance import sha256_bytes
 
 TRIAL_SCHEMA_VERSION = 1
 KNOWLEDGE_SEMANTICS_VERSION = 1
 # A campaign id is a directory name under the AutoPilot root and part of URLs: one path segment, no dots.
 CAMPAIGN_ID = re.compile(r"[a-z0-9][a-z0-9_-]{2,63}")
 TRIAL_ID = re.compile(r"t[0-9]+")
+ATTEMPT_DIR = re.compile(r"attempt-([0-9]+)")
+
+_DEFAULT_EVENT_SOURCES = {
+    "dispatch": "executor",
+    "trial_stop": "executor",
+    "retry": "executor",
+    "retry_skipped": "executor",
+    "online_stop": "monitor",
+    "rollback": "rollback",
+    "rollback_skipped": "rollback",
+    "oom_derived": "rollback",
+    "verdict": "verifier",
+    "attempt_verdict": "verifier",
+    "precheck": "verifier",
+    "proposal": "planner",
+    "phase": "planner",
+    "feedback_reorder": "planner",
+    "skip": "scheduler",
+    "pending": "console",
+    "confirmation": "console",
+    "test_eval": "evaluator",
+    "closed_loop_eval": "evaluator",
+    "campaign": "service",
+    "note": "service",
+}
 
 
 def valid_campaign_id(value) -> bool:
     return isinstance(value, str) and CAMPAIGN_ID.fullmatch(value) is not None
+
+
+def _default_event_source(kind: str, fields: dict) -> str:
+    if fields.get("source"):
+        return str(fields["source"])
+    if kind == "finding" and fields.get("agent"):
+        return str(fields["agent"])
+    if kind.startswith("llm_"):
+        return "llm"
+    return _DEFAULT_EVENT_SOURCES.get(kind, "autopilot")
+
+
+def _synthesize_event_summary(kind: str, fields: dict) -> str:
+    if fields.get("summary"):
+        return str(fields["summary"])
+    if fields.get("message"):
+        return str(fields["message"])
+    if fields.get("reason"):
+        return str(fields["reason"])
+    if fields.get("note"):
+        return str(fields["note"])
+    if fields.get("title"):
+        return str(fields["title"])
+    if kind == "dispatch":
+        return f"派发 {fields.get('trial_id') or ''} attempt-{fields.get('attempt') or '?'} (job={fields.get('job_id') or ''})".strip()
+    if kind in ("verdict", "attempt_verdict"):
+        status = fields.get("verification_status") or fields.get("status") or fields.get("decision") or ""
+        return f"判定 {fields.get('trial_id') or ''} attempt-{fields.get('attempt') or '?'}: {status}".strip()
+    if kind == "precheck":
+        return "预检通过" if fields.get("passed") else f"预检拒绝：{'；'.join(fields.get('reasons') or [])}"
+    if kind == "proposal":
+        rationale = (fields.get("origin") or {}).get("rationale") if isinstance(fields.get("origin"), dict) else None
+        return str(rationale or f"提议候选（{fields.get('phase') or ''}）")
+    if kind == "phase":
+        return f"阶段切换：{fields.get('previous') or '?'} -> {fields.get('phase') or '?'}"
+    if kind == "campaign":
+        return f"campaign 状态：{fields.get('status') or ''}".strip()
+    return kind
+
+
+def _primary_evidence_ref_from_verdict(record: dict) -> dict | None:
+    stop_ref = (record.get("stop") or {}).get("evidence_ref")
+    if isinstance(stop_ref, dict):
+        return stop_ref
+    val_ref = ((record.get("metrics") or {}).get("val_angle_mae") or {}).get("evidence_ref")
+    if isinstance(val_ref, dict):
+        return val_ref
+    citations = (record.get("observation") or {}).get("citations") or []
+    if citations and isinstance(citations[0], dict):
+        return citations[0]
+    run_id = record.get("run_id")
+    parsed = parse_run_id(run_id)
+    if parsed:
+        return make_evidence_ref(
+            f"trials/{parsed['trial_id']}/attempt-{parsed['attempt']}/{ATTEMPT_VERDICT_FILENAME}",
+            field="decision",
+            value=(record.get("decision") or {}).get("verdict"),
+        )
+    return None
 
 
 class CampaignStore:
@@ -92,15 +181,37 @@ class CampaignStore:
 
     # ---- events ---------------------------------------------------------------------
     def event(self, kind: str, /, **fields) -> dict:
-        """Append one event; a field named ``kind`` (a finding's or a verdict's) is stored as ``<kind>_kind``."""
+        """Append one event with structured source/target/summary/evidence_ref/run_id/judgment_round.
+
+        A field named ``kind`` (a finding's or a verdict's) is stored as ``<kind>_kind`` for compatibility.
+        """
         if "kind" in fields:
             fields[f"{kind}_kind"] = fields.pop("kind")
+        trial_id = fields.get("trial_id")
+        attempt = fields.get("attempt")
+        run_id = fields.get("run_id")
+        if run_id is None and isinstance(trial_id, str) and isinstance(attempt, int) and not isinstance(attempt, bool):
+            run_id = make_run_id(self.campaign_id, trial_id, attempt)
+        source = _default_event_source(kind, fields)
+        target = fields.get("target") or run_id or trial_id or self.campaign_id
+        summary = _synthesize_event_summary(kind, fields)
+        evidence_ref = fields.get("evidence_ref")
+        judgment_round = fields.get("judgment_round")
+        structured = {
+            **fields,
+            "source": source,
+            "target": target,
+            "summary": summary,
+            "evidence_ref": evidence_ref,
+            "run_id": run_id,
+            "judgment_round": judgment_round,
+        }
         with self._lock:
             if self._seq is None:
                 rows = read_jsonl(self.events_path)
                 self._seq = rows[-1]["seq"] if rows else 0
             self._seq += 1
-            row = {"seq": self._seq, "unix_s": time.time(), "kind": kind, **fields}
+            row = {"seq": self._seq, "unix_s": time.time(), "kind": kind, **structured}
             append_jsonl(self.events_path, row)
         for listener in list(self.listeners):
             try:
@@ -113,7 +224,23 @@ class CampaignStore:
         rows = [r for r in read_jsonl(self.events_path) if r.get("seq", 0) > since_seq]
         return [r for r in rows if kinds is None or r.get("kind") in kinds]
 
-    # ---- trials ---------------------------------------------------------------------
+    def events_for_run(self, run_id: str, *, judgment_round: int | None = None) -> list[dict]:
+        """All events linked to one attempt ``run_id`` (and optionally one ``judgment_round``)."""
+        parsed = parse_run_id(run_id)
+        out = []
+        for row in read_jsonl(self.events_path):
+            matches = row.get("run_id") == run_id
+            if not matches and parsed is not None:
+                matches = (row.get("trial_id") == parsed["trial_id"]
+                           and row.get("attempt") == parsed["attempt"])
+            if not matches:
+                continue
+            if judgment_round is not None and row.get("judgment_round") != judgment_round:
+                continue
+            out.append(row)
+        return out
+
+    # ---- trials & per-attempt verdicts ----------------------------------------------
     def trial_dir(self, trial_id: str) -> Path:
         if not isinstance(trial_id, str) or TRIAL_ID.fullmatch(trial_id) is None:
             raise ValueError("invalid trial_id")
@@ -123,7 +250,186 @@ class CampaignStore:
         return path
 
     def attempt_dir(self, trial_id: str, attempt: int) -> Path:
-        return self.trial_dir(trial_id) / f"attempt-{attempt}"
+        return self.trial_dir(trial_id) / f"attempt-{int(attempt)}"
+
+    def attempt_verdict_path(self, trial_id: str, attempt: int) -> Path:
+        return self.attempt_dir(trial_id, attempt) / ATTEMPT_VERDICT_FILENAME
+
+    def save_attempt_verdict(
+        self,
+        trial_id: str,
+        attempt: int,
+        record: dict,
+        *,
+        emit_event: bool = False,
+    ) -> Path:
+        """Atomically persist ``attempt_verdict.json`` (written before recovery state cleanup)."""
+        path = self.attempt_verdict_path(trial_id, attempt)
+        with self._lock:
+            write_json(path, record)
+            if emit_event:
+                self._emit_attempt_verdict_event_once(trial_id, int(attempt), record)
+        return path
+
+    def _emit_attempt_verdict_event_once(self, trial_id: str, attempt: int, record: dict) -> dict | None:
+        run_id = record.get("run_id") or make_run_id(self.campaign_id, trial_id, attempt)
+        jround = int(record.get("judgment_round") or 1)
+        existing = read_jsonl(self.events_path)
+        for row in existing:
+            if (row.get("kind") == "attempt_verdict"
+                    and row.get("run_id") == run_id
+                    and row.get("judgment_round") == jround):
+                return None
+        decision = record.get("decision") or {}
+        verification = record.get("verification") or {}
+        evidence_ref = _primary_evidence_ref_from_verdict(record)
+        summary = (
+            decision.get("reason")
+            or (record.get("inference") or {}).get("reasoning")
+            or f"{trial_id}/attempt-{attempt}: {decision.get('verdict') or verification.get('status')}"
+        )
+        return self.event(
+            "attempt_verdict",
+            trial_id=trial_id,
+            attempt=attempt,
+            run_id=run_id,
+            judgment_round=jround,
+            source="verifier",
+            target=run_id,
+            summary=summary,
+            evidence_ref=evidence_ref,
+            decision=decision.get("verdict"),
+            scheduler_status=decision.get("scheduler_status"),
+            verification_status=verification.get("status"),
+            ranking_eligible=verification.get("ranking_eligible"),
+            failure_kind=verification.get("failure_kind"),
+            failure_category=verification.get("failure_category"),
+            provenance=record.get("provenance"),
+        )
+
+    def load_attempt_verdict(self, trial_id: str, attempt: int) -> dict | None:
+        try:
+            path = self.attempt_verdict_path(trial_id, attempt)
+        except ValueError:
+            return None
+        return read_json(path)
+
+    def attempt_verdicts(self, trial_id: str) -> list[dict]:
+        try:
+            tdir = self.trial_dir(trial_id)
+        except ValueError:
+            return []
+        if not tdir.is_dir():
+            return []
+        found: list[tuple[int, dict]] = []
+        for child in tdir.iterdir():
+            if not child.is_dir():
+                continue
+            match = ATTEMPT_DIR.fullmatch(child.name)
+            if not match:
+                continue
+            data = read_json(child / ATTEMPT_VERDICT_FILENAME)
+            if isinstance(data, dict):
+                found.append((int(match.group(1)), data))
+        found.sort(key=lambda item: item[0])
+        return [item[1] for item in found]
+
+    def backfill_attempt_verdict(
+        self,
+        trial_id: str,
+        attempt: int,
+        *,
+        spec: dict | None = None,
+        split: dict | None = None,
+        trial: dict | None = None,
+        job: dict | None = None,
+        judgment_round: int = 1,
+        emit_event: bool = True,
+    ) -> dict:
+        """Idempotently reconstruct and persist ``attempt_verdict.json`` after an interrupted write."""
+        from .replay import build_reconstructed_attempt
+
+        attempt_no = int(attempt)
+        with self._lock:
+            existing = self.load_attempt_verdict(trial_id, attempt_no)
+            if (isinstance(existing, dict)
+                    and int(existing.get("judgment_round") or 1) >= int(judgment_round)
+                    and (existing.get("decision") or {}).get("scheduler_status") not in ("running", "queued")):
+                if emit_event:
+                    self._emit_attempt_verdict_event_once(trial_id, attempt_no, existing)
+                return existing
+
+            campaign_doc = read_json(self.campaign_path) or {}
+            if spec is not None or split is not None:
+                campaign_doc = dict(campaign_doc)
+                if spec is not None:
+                    campaign_doc["spec"] = spec
+                if split is not None:
+                    state = dict(campaign_doc.get("state") or {})
+                    prov = dict(state.get("provenance") or {})
+                    prov["split"] = split
+                    state["provenance"] = prov
+                    campaign_doc["state"] = state
+
+            trial_doc = trial if trial is not None else self.load_trial(trial_id)
+            events = read_jsonl(self.events_path)
+            record = build_reconstructed_attempt(
+                self.dir,
+                trial_id,
+                attempt_no,
+                campaign_doc=campaign_doc,
+                trial_doc=trial_doc,
+                events=events,
+                job=job,
+                judgment_round=int(judgment_round),
+                provenance="backfilled",
+            )
+            self.save_attempt_verdict(trial_id, attempt_no, record, emit_event=emit_event)
+            return record
+
+    def backfill_missing_verdicts(self, *, jobs=None, emit_event: bool = True) -> list[dict]:
+        """Scan all trials/attempt dirs and idempotently backfill any finished attempt missing a verdict."""
+        finished_statuses = ("succeeded", "failed", "cancelled")
+        backfilled: list[dict] = []
+        if not self.trials_dir.is_dir():
+            return backfilled
+        with self._lock:
+            for tdir in sorted(self.trials_dir.iterdir()):
+                if not tdir.is_dir() or TRIAL_ID.fullmatch(tdir.name) is None:
+                    continue
+                trial_id = tdir.name
+                trial = self.load_trial(trial_id)
+                attempt_nos: set[int] = set()
+                by_no: dict[int, dict] = {}
+                for entry in (trial or {}).get("attempts") or []:
+                    if isinstance(entry.get("attempt"), int):
+                        attempt_nos.add(entry["attempt"])
+                        by_no[entry["attempt"]] = entry
+                for child in tdir.iterdir():
+                    if child.is_dir():
+                        m = ATTEMPT_DIR.fullmatch(child.name)
+                        if m:
+                            attempt_nos.add(int(m.group(1)))
+                for attempt_no in sorted(attempt_nos):
+                    if self.load_attempt_verdict(trial_id, attempt_no) is not None:
+                        continue
+                    entry = by_no.get(attempt_no) or {}
+                    cmd = read_json(self.attempt_dir(trial_id, attempt_no) / "command.json") or {}
+                    job_id = entry.get("job_id") or cmd.get("job_id")
+                    job = jobs.get(job_id) if (jobs is not None and job_id) else None
+                    # Skip still-running live jobs; backfill finished or orphaned ones.
+                    if job is not None and job.get("status") not in finished_statuses:
+                        continue
+                    if job is None and entry.get("status") == "running" and jobs is not None:
+                        # Job disappeared from JobManager (e.g. crash/restart): treat as orphaned and backfill
+                        pass
+                    elif job is None and entry.get("status") == "running" and jobs is None:
+                        continue
+                    rec = self.backfill_attempt_verdict(
+                        trial_id, attempt_no, trial=trial, job=job, emit_event=emit_event,
+                    )
+                    backfilled.append(rec)
+        return backfilled
 
     def next_trial_id(self) -> str:
         with self._lock:
@@ -220,6 +526,13 @@ def fact_matches(fact: dict, args: dict) -> bool:
     return all(checks.get(key, lambda _v: True)(value) for key, value in when.items())
 
 
+def _write_bytes_atomic(dest: Path, data: bytes) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(f".{dest.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    tmp.write_bytes(data)
+    replace(tmp, dest)
+
+
 class KnowledgeBase:
     def __init__(self, path: Path):
         self.path = Path(path)
@@ -254,6 +567,42 @@ class KnowledgeBase:
                     current["scope_unverified"] = True
                 if old != current:
                     append_jsonl(self.path, current)
+
+    def create_snapshot(self, dest_path: str | Path) -> dict:
+        """Atomically snapshot this knowledge store to ``dest_path`` for isolated experiment arms."""
+        dest = Path(dest_path)
+        if not self.path.exists():
+            self.ensure_seeded()
+        with self._lock:
+            data = self.path.read_bytes() if self.path.is_file() else b""
+            _write_bytes_atomic(dest, data)
+            facts = self.facts()
+        return {
+            "source_path": str(self.path),
+            "snapshot_path": str(dest),
+            "sha256": sha256_bytes(data),
+            "fact_count": len(facts),
+            "created_unix_s": time.time(),
+        }
+
+    @classmethod
+    def from_snapshot(cls, snapshot_path: str | Path, dest_path: str | Path) -> tuple[KnowledgeBase, dict]:
+        """Initialize an isolated KnowledgeBase at ``dest_path`` by copying ``snapshot_path``."""
+        src = Path(snapshot_path)
+        dst = Path(dest_path)
+        if not src.is_file():
+            raise FileNotFoundError(src)
+        data = src.read_bytes()
+        _write_bytes_atomic(dst, data)
+        kb = cls(dst)
+        return kb, {
+            "source_path": str(src),
+            "snapshot_path": str(src),
+            "target_path": str(dst),
+            "initial_sha256": sha256_bytes(data),
+            "fact_count": len(kb.facts()),
+            "created_unix_s": time.time(),
+        }
 
     def facts(self, kind: str | None = None) -> list[dict]:
         # Revisions are appended so migration preserves the original evidence and is restartable.
@@ -296,3 +645,19 @@ class KnowledgeBase:
                          f"{model['image_size']}（{model['regression_head']}，{when['dtype']}）、batch "
                          f"{when['batch_min']}（{workers} 个进程）训练时显存不足", "source": evidence,
                          "code_hash": code_hash, "origin": "trial"})
+
+
+def snapshot_knowledge_base(source: KnowledgeBase | str | Path, dest_path: str | Path) -> tuple[KnowledgeBase, dict]:
+    """Create an isolated ``KnowledgeBase`` at ``dest_path`` seeded from ``source`` without mutating ``source``."""
+    if isinstance(source, KnowledgeBase):
+        info = source.create_snapshot(dest_path)
+        kb = KnowledgeBase(Path(dest_path))
+        return kb, {
+            "source_path": info["source_path"],
+            "snapshot_path": info["source_path"],
+            "target_path": info["snapshot_path"],
+            "initial_sha256": info["sha256"],
+            "fact_count": info["fact_count"],
+            "created_unix_s": info["created_unix_s"],
+        }
+    return KnowledgeBase.from_snapshot(source, dest_path)

@@ -18,7 +18,7 @@ import sqlite3
 import time
 from pathlib import Path
 
-from .base import Finding, Proposal, Specialist, cite
+from .base import Finding, Proposal, Specialist, cite, trial_metrics_view
 
 SEARCH_DIRS = ("runs/benchmarks", "docs/experiments")
 LECTURE_SIZES = (1024, 2048, 4096)
@@ -244,7 +244,7 @@ class OperatorOptimization(Specialist):
         if any(((t.get("params") or {}).get("conv_backend") or (t.get("resolved_args") or {}).get("conv_backend")) == other
                for t in evidence.trials):
             return []
-        summary = evidence.summary(best)
+        summary = trial_metrics_view(evidence, best)
         tps = summary.get("throughput_sps")
         return [Finding(
             id=f"{self.name}:backend_recheck:{best['trial_id']}", agent=self.name, kind="conv_backend_recheck",

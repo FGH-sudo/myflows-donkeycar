@@ -16,6 +16,7 @@ suggestion in ``state["tpe"]["rejected"]``, which ``ask`` treats as tried.
 from __future__ import annotations
 
 import math
+import time
 
 from ..agents.base import Proposal
 from ..evidence import effective_params
@@ -30,18 +31,58 @@ def _accuracy_view(params: dict) -> tuple:
     return tuple((k, params.get(k)) for k in keys if params.get(k) not in (None, 0, 0.0, False))
 
 
-def rejected_proposals(state: dict) -> list[dict]:
-    """TPE suggestions the pre-check refused (``{"params", "reasons"}``), as the service recorded them."""
-    return list((state.get("tpe") or {}).get("rejected") or [])
+def rejected_proposals(state: dict, *, strategy: str | None = None) -> list[dict]:
+    """Suggestions the pre-check refused (``{"params", "reasons", "strategy", ...}``), deduplicated across
+    both the legacy ``state["tpe"]["rejected"]`` and unified ``state["budget_rejections"]`` lists."""
+    seen: set[tuple] = set()
+    out: list[dict] = []
+    sources = list(state.get("budget_rejections") or []) + list((state.get("tpe") or {}).get("rejected") or [])
+    for item in sources:
+        if not isinstance(item, dict):
+            continue
+        item_strategy = item.get("strategy", "tpe")
+        if strategy is not None and item_strategy != strategy:
+            continue
+        key = (_accuracy_view(item.get("params") or {}), item.get("phase", "explore"), item_strategy)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(item)
+    return out
 
 
-def record_rejection(state: dict, params: dict, reasons: list[str], *, strategy: str = "tpe") -> None:
-    """Remember a refused suggestion in the campaign state (called under the store's state lock)."""
-    tpe = state.get("tpe") if isinstance(state.get("tpe"), dict) else {}
-    rejected = list(tpe.get("rejected") or [])
-    if not any(_accuracy_view(item.get("params") or {}) == _accuracy_view(params) for item in rejected):
-        rejected.append({"params": dict(params), "reasons": list(reasons)[:3], "strategy": strategy})
-    state["tpe"] = {**tpe, "rejected": rejected}
+def record_rejection(state: dict, params: dict, reasons: list[str], *, strategy: str = "tpe",
+                     phase: str = "explore", fingerprint: str | None = None) -> dict:
+    """Remember a refused suggestion in the campaign state (called under the store's state lock).
+
+    Each pre-check rejection deducts one search candidate slot with ``gpu_seconds=0.0`` and its refusal
+    reasons recorded uniformly across strategies, while preserving ``state["tpe"]["rejected"]`` for
+    compatibility with existing TPE code and tests.
+    """
+    view = _accuracy_view(params)
+    entry = {
+        "params": dict(params),
+        "reasons": list(reasons)[:3],
+        "strategy": strategy,
+        "phase": phase,
+        "fingerprint": fingerprint,
+        "gpu_seconds": 0.0,
+        "unix_s": time.time(),
+    }
+    budget_rejected = list(state.get("budget_rejections") or [])
+    if not any(_accuracy_view(item.get("params") or {}) == view and item.get("phase", "explore") == phase
+               for item in budget_rejected):
+        budget_rejected.append(entry)
+    state["budget_rejections"] = budget_rejected
+
+    if strategy in ("tpe", "transfer_prior"):
+        tpe = state.get("tpe") if isinstance(state.get("tpe"), dict) else {}
+        rejected = list(tpe.get("rejected") or [])
+        if not any(_accuracy_view(item.get("params") or {}) == view for item in rejected):
+            rejected.append({"params": dict(params), "reasons": list(reasons)[:3], "strategy": strategy,
+                             "gpu_seconds": 0.0})
+        state["tpe"] = {**tpe, "rejected": rejected}
+    return entry
 
 
 class TPEStrategy:
@@ -54,7 +95,11 @@ class TPEStrategy:
         self.spec = spec
         self.knowledge = knowledge
         self.space = spec["space"]
-        self.seed = int(spec["strategy"].get("seed", 0))
+        exp = spec.get("experiment") or {}
+        seed = exp.get("search_seed")
+        if seed is None:
+            seed = spec["strategy"].get("seed", 0)
+        self.seed = int(seed)
         self.regularizers = [k for k in REGULARIZERS if k in self.space]
 
     # ---- the search space ------------------------------------------------------------------------
@@ -141,11 +186,33 @@ class TPEStrategy:
     # ---- ask ----------------------------------------------------------------------------------------
     def ask(self, ev) -> Proposal | None:
         import optuna
+        from .random_search import canonical_search_params
 
         distributions = self._distributions()
         import warnings
 
         rejected = rejected_proposals(ev.state)
+        screen_seed = (self.spec.get("experiment") or {}).get("screen_seed")
+        if screen_seed is None:
+            screen_seed = self.spec["baseline"]["seeds"][0]
+        tried = {_accuracy_view(t.get("params") or {}) for t in ev.trials}
+        tried.update(_accuracy_view(effective_params(t)) for t in ev.trials)
+        tried.add(_accuracy_view(baseline_params(self.spec, int(screen_seed))))
+        tried.update(_accuracy_view(item.get("params") or {}) for item in rejected)
+        base = {**baseline_params(self.spec, int(screen_seed)), **(ev.state.get("adopted") or {})}
+
+        # Shared warm-start parity (Experiment B): identical initial candidates as RandomSearchStrategy.
+        warm_start = (self.spec.get("experiment") or {}).get("shared_warm_start") or []
+        for idx, raw_cand in enumerate(warm_start, start=1):
+            params = canonical_search_params(raw_cand, self.space)
+            if _accuracy_view(params) in tried or not self._inside(params) or self._known_failure({**base, **params}):
+                continue
+            return Proposal(
+                delta=dict(params), strategy=self.name, agent="planner", phase="explore", kind="accuracy",
+                rationale=f"TPE（共同预热 {idx}/{len(warm_start)}，seed={self.seed}）："
+                          + "、".join(f"{k}={v:g}" if isinstance(v, float) else f"{k}={v}" for k, v in params.items()),
+                expected=f"在已有结果的基础上改进 {ev.metric}")
+
         with warnings.catch_warnings():  # multivariate + group (conditional spaces) are marked experimental
             warnings.simplefilter("ignore", optuna.exceptions.ExperimentalWarning)
             # The seed moves with every trial and every refused suggestion, so no two asks repeat a draw.
@@ -160,11 +227,6 @@ class TPEStrategy:
             used = {k: distributions[k] for k in params}
             study.add_trial(optuna.trial.create_trial(params=params, distributions=used, value=ev.objective(trial)))
             warm += 1
-        tried = {_accuracy_view(t.get("params") or {}) for t in ev.trials}
-        tried.update(_accuracy_view(effective_params(t)) for t in ev.trials)
-        tried.add(_accuracy_view(baseline_params(self.spec, self.spec["baseline"]["seeds"][0])))
-        tried.update(_accuracy_view(item.get("params") or {}) for item in rejected)
-        base = {**baseline_params(self.spec, self.spec["baseline"]["seeds"][0]), **(ev.state.get("adopted") or {})}
         for _ in range(MAX_DRAWS):
             trial = study.ask()
             params = self._suggest(trial)

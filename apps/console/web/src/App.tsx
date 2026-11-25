@@ -23,6 +23,7 @@ import Assistant from './pages/autopilot/Assistant'
 import CampaignDetail from './pages/autopilot/CampaignDetail'
 import CampaignList from './pages/autopilot/CampaignList'
 import NewCampaign from './pages/autopilot/NewCampaign'
+import PairedComparison from './pages/autopilot/PairedComparison'
 
 const { Sider, Content, Header } = Layout
 
@@ -34,7 +35,11 @@ const SECTIONS: Record<string, string> = {
   '/autopilot': 'AutoPilot',
 }
 
-const AUTOPILOT_PAGES: Record<string, string> = { new: '新建 campaign', assistant: 'AutoPilot 助手' }
+const AUTOPILOT_PAGES: Record<string, string> = {
+  new: '新建 campaign',
+  assistant: 'AutoPilot 助手',
+  compare: '配对对照实验',
+}
 
 const NARROW_QUERY = '(max-width: 991.98px)'
 
@@ -187,6 +192,8 @@ export default function App() {
               <Route path="/autopilot" element={<CampaignList />} />
               <Route path="/autopilot/new" element={<NewCampaign />} />
               <Route path="/autopilot/assistant" element={<Assistant />} />
+              <Route path="/autopilot/compare" element={<PairedComparison />} />
+              <Route path="/autopilot/compare/:groupId" element={<PairedComparison />} />
               <Route path="/autopilot/c/:cid" element={<CampaignDetail />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>

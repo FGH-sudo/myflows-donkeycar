@@ -19,7 +19,7 @@ from pathlib import Path
 from MyFlows.transfer.registry import ARCHS
 
 from ..spec import TRANSFER_DEFAULTS, transfer_status
-from .base import Finding, Proposal, Specialist, cite
+from .base import Finding, Proposal, Specialist, cite, trial_metrics_view
 
 ROOT = Path(__file__).resolve().parents[3]
 OVERFIT_RISE = 0.10  # final val loss this much above the best epoch's: the run over-fitted
@@ -45,7 +45,7 @@ def transfer_prior(probe, space, depth=5):
 
 
 def freeze_level(trial: dict, evidence) -> int:
-    transfer = evidence.summary(trial).get("transfer") or {}
+    transfer = trial_metrics_view(evidence, trial).get("transfer") or {}
     if transfer.get("freeze_stages") is not None:
         return int(transfer["freeze_stages"])
     params = trial.get("params") or {}
@@ -67,15 +67,15 @@ def comparison(evidence) -> list[dict]:
     """Valid transfer trials grouped by the number of frozen stages, fewest frozen first."""
     groups: dict[int, list[dict]] = {}
     for trial in evidence.valid():
-        if evidence.summary(trial).get("transfer"):
+        if trial_metrics_view(evidence, trial).get("transfer"):
             groups.setdefault(freeze_level(trial, evidence), []).append(trial)
     rows = []
     for level in sorted(groups):
         trials = groups[level]
         values = [evidence.objective(t) for t in trials]
-        steps = [evidence.summary(t).get("step_ms_median") for t in trials]
+        steps = [trial_metrics_view(evidence, t).get("step_ms_median") for t in trials]
         steps = [s for s in steps if s is not None]
-        transfer = [evidence.summary(t)["transfer"] for t in trials]
+        transfer = [trial_metrics_view(evidence, t)["transfer"] for t in trials]
         rows.append({
             "freeze_stages": level, "trials": [t["trial_id"] for t in trials], "n": len(trials),
             "mean": statistics.fmean(values), "best": (min if evidence.minimize else max)(values),
@@ -105,9 +105,10 @@ class TransferLearning(Specialist):
         from .transfer_evidence import matching_records, paired_estimates
 
         findings = []
-        with_transfer = [t for t in evidence.finished() if evidence.summary(t).get("transfer")]
+        with_transfer = [t for t in evidence.finished() if trial_metrics_view(evidence, t).get("transfer")]
         for trial in evidence.valid():
-            info = evidence.summary(trial).get("transfer") or {}
+            summary = trial_metrics_view(evidence, trial)
+            info = summary.get("transfer") or {}
             prior = transfer_prior(info.get("probe") or {}, evidence.spec.get("space") or {})
             if prior:
                 findings.append(Finding(
@@ -115,7 +116,7 @@ class TransferLearning(Specialist):
                     trial_id=trial["trial_id"], severity="action", data=prior,
                     message=f"训练分区有 {prior['train_samples']} 帧，冻结特征线性探测得分 {prior['score']:.3f}。"
                             f"{prior['advice']}。初始候选为 {prior['candidate']}",
-                    evidence=[cite(trial, evidence.summary(trial), "probe.score", prior["score"], source="transfer")]))
+                    evidence=[cite(trial, summary, "probe.score", prior["score"], source="transfer")]))
                 break
         records = matching_records(self.repo_root, evidence)
         for pair in paired_estimates(records) if records else ():
@@ -129,7 +130,8 @@ class TransferLearning(Specialist):
                     evidence=[{"file": p, "metric": "val_angle_mae_final"} for p in pair["sources"]]))
         if with_transfer:
             first = with_transfer[0]
-            info = evidence.summary(first)["transfer"]
+            first_summary = trial_metrics_view(evidence, first)
+            info = first_summary["transfer"]
             complete = info.get("missing") == 0 and info.get("loaded") == info.get("expected")
             findings.append(Finding(
                 id=f"{self.name}:load_report", agent=self.name, kind="pretrained_load",
@@ -137,19 +139,21 @@ class TransferLearning(Specialist):
                 message=(f"{info.get('arch')} 预训练主干载入 {info.get('loaded')}/{info.get('expected')} 个张量"
                          f"（替换任务头 {', '.join(info.get('replaced_head') or []) or '无'}；来源 sha256 "
                          f"{(info.get('source_sha256') or '')[:12]}…；输入归一化 {info.get('input_norm')}）"),
-                evidence=[cite(first, evidence.summary(first), "loaded_tensors", info.get("loaded"), source="transfer")],
+                evidence=[cite(first, first_summary, "loaded_tensors", info.get("loaded"), source="transfer")],
                 data=dict(info)))
         for trial in with_transfer:
-            info = evidence.summary(trial)["transfer"]
+            t_summary = trial_metrics_view(evidence, trial)
+            info = t_summary["transfer"]
             if info.get("frozen_unchanged") is False:
                 findings.append(Finding(
                     id=f"{self.name}:frozen_changed:{trial['trial_id']}", agent=self.name, kind="frozen_changed",
                     severity="warning", trial_id=trial["trial_id"],
                     message=f"{trial['trial_id']} 冻结 {info.get('freeze_stages')} 个阶段，但冻结张量在训练后改变",
-                    evidence=[cite(trial, evidence.summary(trial), "frozen_unchanged", False, source="transfer")]))
+                    evidence=[cite(trial, t_summary, "frozen_unchanged", False, source="transfer")]))
         rows = comparison(evidence)
         best = evidence.best()
-        if rows and best is not None and evidence.summary(best).get("transfer"):
+        best_summary = trial_metrics_view(evidence, best) if best is not None else {}
+        if rows and best is not None and best_summary.get("transfer"):
             level = freeze_level(best, evidence)
             space = sorted(int(v) for v in (evidence.spec.get("space") or {}).get("freeze_stages") or [])
             tried = self._tried_levels(evidence, best)
@@ -168,7 +172,7 @@ class TransferLearning(Specialist):
                 id=f"{self.name}:freeze_comparison", agent=self.name, kind="freeze_comparison",
                 severity="action" if neighbours else "info", trial_id=best["trial_id"],
                 message=message + ("" if neighbours else "；搜索空间内相邻的冻结阶段都已比较"),
-                evidence=[cite(best, evidence.summary(best), evidence.metric, evidence.objective(best), source="result")],
+                evidence=[cite(best, best_summary, evidence.metric, evidence.objective(best), source="result")],
                 data={"rows": rows, "best_level": level, "neighbours": neighbours, "overfit_rise": rise,
                       "space": space}))
         return findings
@@ -208,16 +212,16 @@ class TransferLearning(Specialist):
     # ---- report -----------------------------------------------------------------------------------
     def report_section(self, evidence, findings: list[dict]) -> str:
         lines = [f"### {self.label}", ""]
-        with_transfer = [t for t in evidence.finished() if evidence.summary(t).get("transfer")]
+        with_transfer = [t for t in evidence.finished() if trial_metrics_view(evidence, t).get("transfer")]
         if not with_transfer:
             return "\n".join(lines + ["- 还没有带迁移训练记录的 trial。", ""])
-        info = evidence.summary(with_transfer[0])["transfer"]
+        info = trial_metrics_view(evidence, with_transfer[0])["transfer"]
         lines += [f"- 预训练权重：{info.get('arch')}，来源 sha256 `{(info.get('source_sha256') or '')[:16]}`，"
                   f"转换文件 sha256 `{(info.get('npz_sha256') or '')[:16]}`",
                   f"- 主干载入 {info.get('loaded')}/{info.get('expected')} 个张量（成功率 "
                   f"{(info.get('success_rate') or 0):.0%}），替换的任务头：{', '.join(info.get('replaced_head') or []) or '无'}；"
                   f"输入归一化 {info.get('input_norm')}"]
-        changed = [t["trial_id"] for t in with_transfer if evidence.summary(t)["transfer"].get("frozen_unchanged") is False]
+        changed = [t["trial_id"] for t in with_transfer if trial_metrics_view(evidence, t)["transfer"].get("frozen_unchanged") is False]
         lines.append("- 冻结检查：" + ("所有 trial 的冻结张量训练前后逐字节相同" if not changed
                                    else f"{', '.join(changed)} 的冻结张量被改动（已判为无效）"))
         rows = comparison(evidence)

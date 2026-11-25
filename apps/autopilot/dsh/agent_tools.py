@@ -122,11 +122,14 @@ class AgentTools:
             "objective": c["objective"], "budget": c["budget"], "used": c["used"],
             "best": c.get("best"), "trials": c["trials"], "valid": c["valid"],
             "spec": {k: c["spec"].get(k) for k in ("task", "mode", "baseline", "fixed", "space", "strategy",
-                                                    "confirm", "specialists", "llm", "closed_loop")},
+                                                    "confirm", "specialists", "llm", "closed_loop", "retention", "experiment")
+                     if k in c["spec"]},
             "phase_log": state.get("phase_log") or [], "noise": state.get("noise"),
             "adopted": state.get("adopted") or {}, "confirm_plan": state.get("confirm_plan"),
             "closed_loop_evaluation": state.get("closed_loop_evaluation"),
-            "pending": [{k: p.get(k) for k in ("id", "kind", "status", "source", "precheck")}
+            "pending": [{k: p.get(k) for k in ("id", "kind", "status", "source", "precheck", "category",
+                                               "operation", "creates_linked_campaign", "linked_campaign_id",
+                                               "impact_preview") if k in p}
                         for p in state.get("pending") or []],
             "notes": [{"title": n.get("title"), "source": n.get("source"), "text": n.get("text", "")[:400]}
                       for n in state.get("notes") or []],
@@ -162,8 +165,8 @@ class AgentTools:
         result = trial.get("result") or {}
         summary = {k: _round(v) for k, v in (result.get("summary") or {}).items()
                    if k not in ("sources", "lock_acquired_unix_s")}
-        attempts = [{"attempt": a.get("attempt"), "status": a.get("status"), "kind": a.get("kind"),
-                     "run_dir": a.get("run_dir"), "returncode": a.get("returncode")}
+        attempts = [{k: a.get(k) for k in ("attempt", "status", "kind", "run_dir", "returncode", "dispatch_id", "adopted")
+                     if k in ("attempt", "status", "kind", "run_dir", "returncode") or a.get(k) is not None}
                     for a in trial.get("attempts") or []]
         return {
             "campaign_id": cid, "trial_id": tid, "phase": trial["phase"], "status": trial["status"],

@@ -1,8 +1,17 @@
-"""Planner (spec §6.1): phase management and the merge of proposals from every source.
+"""Planner (spec §6.1): phase management, controlled ablation protocols, and proposal merging.
 
-Phases: baseline (manual baseline × seeds) → explore (≤ N grid candidates, until 70 % of the budget) →
+Legacy phases: baseline (manual baseline × seeds) → explore (≤ N grid candidates, until 70 % of the budget) →
 exploit (specialist / LLM refinements backed by evidence) → confirm (top 1–2 rerun with fresh seeds, paired
 with the baseline on the same seeds) → done.
+
+Controlled ablation mode (``experiment.controlled=True``):
+- Separates search budget (``search_trial_budget`` / ``search_seconds_budget``) and reserved confirm budget
+  (``confirm_trial_budget`` / ``confirm_seconds_budget``), preventing the legacy 70 % cutoff from shortening search.
+- Skips ``exploit`` so neither arm silently alters throughput knobs or adds extra adaptive trials.
+- Supports Experiment A (frozen candidate pool vs Finding/rule-guided pool reordering with full reorder audit log)
+  and Experiment B (TPE vs RandomSearch with identical ``shared_warm_start`` and log-uniform LR × discrete batch).
+- When no search candidate beats the manual baseline mean, recommends the manual baseline and measures/reuses
+  its values on ``confirm_seeds`` so paired cross-arm comparison is always complete.
 """
 
 from __future__ import annotations
@@ -12,9 +21,10 @@ import json
 
 from .agents.base import Proposal
 from .evidence import effective_params
-from .scheduler import budget_fraction
-from .spec import TRANSFER_DEFAULTS, baseline_params
-from .strategies.candidate_list import CandidateList
+from .scheduler import reproduction_key, search_budget_status
+from .spec import TRANSFER_DEFAULTS, baseline_params, is_controlled
+from .strategies.candidate_list import CandidateList, select_next_from_pool
+from .strategies.random_search import RandomSearchStrategy
 from .strategies.rule_refine import RuleRefine
 from .strategies.tpe import rejected_proposals
 
@@ -41,18 +51,31 @@ def confirm_seeds(spec: dict) -> list[int]:
     return out[:count]
 
 
+def screen_seed(spec: dict) -> int:
+    """Training seed used during screening/explore (explicit ``experiment.screen_seed`` or first baseline seed)."""
+    explicit = (spec.get("experiment") or {}).get("screen_seed")
+    if explicit is not None:
+        return int(explicit)
+    return int(spec["baseline"]["seeds"][0])
+
+
 class Planner:
-    def __init__(self, spec: dict, *, specialists=(), tpe=None):
+    def __init__(self, spec: dict, *, specialists=(), tpe=None, random_search=None, knowledge=None):
         self.spec = spec
         self.specialists = list(specialists)
         self.candidates = CandidateList()
         self.refine = RuleRefine()
+        self.knowledge = knowledge
         self.tpe = tpe
+        self.random_search = random_search
+        if spec["strategy"]["name"] == "random_search" and self.random_search is None:
+            self.random_search = RandomSearchStrategy(spec, knowledge=knowledge)
 
     # ---- helpers ------------------------------------------------------------------------
     def base_params(self, ev, seed: int) -> dict:
         params = baseline_params(self.spec, seed)
-        params.update(ev.state.get("adopted") or {})
+        if not is_controlled(self.spec):
+            params.update(ev.state.get("adopted") or {})
         return params
 
     def _new(self, ev, proposals: list[Proposal]) -> list[Proposal]:
@@ -73,6 +96,15 @@ class Planner:
     def _phase(self, ev, phase: str, note: str | None = None) -> None:
         ev.state["phase"] = phase
         ev.state.setdefault("phase_log", []).append({"phase": phase, "note": note})
+
+    def _after_explore_phase(self) -> str:
+        return "confirm" if is_controlled(self.spec) else "exploit"
+
+    def _search_limit(self) -> int:
+        explicit = (self.spec.get("budget") or {}).get("search_trial_budget")
+        if explicit is not None:
+            return int(explicit)
+        return int(self.spec["strategy"]["max_candidates"])
 
     # ---- main entry -----------------------------------------------------------------------
     def next(self, ev, findings: list) -> list[Proposal]:
@@ -108,44 +140,107 @@ class Planner:
         return []
 
     def _explore(self, ev, findings) -> list[Proposal]:
-        if budget_fraction(self.spec, ev.trials) >= EXPLORE_BUDGET_SHARE:
-            self._phase(ev, "exploit", f"预算已用 {EXPLORE_BUDGET_SHARE:.0%}，探索结束")
-            return []
-        seed = self.spec["baseline"]["seeds"][0]
-        tried = [t["params"] for t in ev.trials if t.get("phase") in ("baseline", "explore")]
-        base = baseline_params(self.spec, seed)
-        prior = next((f for f in findings if f.kind == "transfer_prior" and f.data.get("candidate")), None)
-        initial = None
-        if prior:
-            delta = dict(prior.data["candidate"])
-            for key in ("lr", "batch"):
-                choices = self.spec["space"][key]
-                delta[key] = min(choices, key=lambda v: abs(v-base[key]))
-            candidate = {**self.base_params(ev, seed), **delta}
-            if (not any(all(p.get(k, self.spec["fixed"].get(k, TRANSFER_DEFAULTS.get(k))) == v
-                            for k, v in delta.items()) for p in [base, *tried])
-                    and proposal_key("explore", candidate) not in ev.state.get("proposed", [])):
-                initial = Proposal(delta=delta, params=candidate, strategy="transfer_prior", agent="transfer",
-                                   phase="explore", base_trial=prior.trial_id, finding_ids=[prior.id],
-                                   rationale=prior.message, expected=f"配对验证 {ev.metric}")
-        if self.spec["strategy"]["name"] == "tpe" and self.tpe is not None:
+        exhausted, why = search_budget_status(self.spec, ev.trials, state=ev.state)
+        if exhausted:
             if self._open(ev, "explore"):
                 return []
-            done = [t for t in ev.trials if t.get("phase") == "explore" and t.get("status") in ("done", "skipped")]
-            # A suggestion the pre-check refused uses up a candidate too: the search stays bounded when the
-            # refusals keep coming (a space that mostly runs out of memory, for example).
-            refused = sum(1 for item in rejected_proposals(ev.state) if item.get("strategy", "tpe") == "tpe")
-            if len(done) + refused >= self.spec["strategy"]["max_candidates"]:
-                self._phase(ev, "exploit", "TPE 候选用完" + (f"（其中 {refused} 个被预检拒绝）" if refused else ""))
+            self._phase(ev, self._after_explore_phase(), why)
+            return []
+
+        seed = screen_seed(self.spec)
+        tried = [t["params"] for t in ev.trials if t.get("phase") in ("baseline", "explore")]
+        base = baseline_params(self.spec, seed)
+        controlled = is_controlled(self.spec)
+        exp = self.spec.get("experiment") or {}
+        search_limit = self._search_limit()
+
+        initial = None
+        if not controlled:
+            prior = next((f for f in findings if f.kind == "transfer_prior" and f.data.get("candidate")), None)
+            if prior:
+                delta = dict(prior.data["candidate"])
+                for key in ("lr", "batch"):
+                    choices = self.spec["space"][key]
+                    delta[key] = min(choices, key=lambda v: abs(v - base[key]))
+                candidate = {**self.base_params(ev, seed), **delta}
+                if (not any(all(p.get(k, self.spec["fixed"].get(k, TRANSFER_DEFAULTS.get(k))) == v
+                                for k, v in delta.items()) for p in [base, *tried])
+                        and proposal_key("explore", candidate) not in ev.state.get("proposed", [])):
+                    initial = Proposal(delta=delta, params=candidate, strategy="transfer_prior", agent="transfer",
+                                       phase="explore", base_trial=prior.trial_id, finding_ids=[prior.id],
+                                       rationale=prior.message, expected=f"配对验证 {ev.metric}")
+
+        strategy_name = self.spec["strategy"]["name"]
+
+        # Sequential TPE
+        if strategy_name == "tpe" and self.tpe is not None:
+            if self._open(ev, "explore"):
+                return []
+            done = [t for t in ev.trials if t.get("phase") == "explore" and t.get("status") in ("done", "skipped", "cancelled")]
+            refused = sum(
+                1 for item in rejected_proposals(ev.state)
+                if item.get("phase", "explore") == "explore" and item.get("strategy", "tpe") == "tpe"
+            )
+            if len(done) + refused >= search_limit:
+                self._phase(ev, self._after_explore_phase(),
+                            "TPE 候选用完" + (f"（其中 {refused} 个被预检拒绝）" if refused else ""))
                 return []
             if initial and not done:
                 return [initial]
             proposal = self.tpe.ask(ev)
             if proposal is None:
-                self._phase(ev, "exploit", "TPE 没有新的候选")
+                self._phase(ev, self._after_explore_phase(), "TPE 没有新的候选")
                 return []
             proposal.params = {**self.base_params(ev, seed), **proposal.delta}
             return [proposal]
+
+        # Sequential Random Search baseline
+        if strategy_name == "random_search" and self.random_search is not None:
+            if self._open(ev, "explore"):
+                return []
+            done = [t for t in ev.trials if t.get("phase") == "explore" and t.get("status") in ("done", "skipped", "cancelled")]
+            refused = sum(
+                1 for item in rejected_proposals(ev.state)
+                if item.get("phase", "explore") == "explore"
+            )
+            if len(done) + refused >= search_limit:
+                self._phase(ev, self._after_explore_phase(),
+                            "随机搜索候选用完" + (f"（其中 {refused} 个被预检拒绝）" if refused else ""))
+                return []
+            proposal = self.random_search.ask(ev)
+            if proposal is None:
+                self._phase(ev, self._after_explore_phase(), "随机搜索没有新的候选")
+                return []
+            proposal.params = {**self.base_params(ev, seed), **proposal.delta}
+            return [proposal]
+
+        # Experiment A: fixed candidate pool (frozen order control vs Finding/rule-guided reordering treatment)
+        pool = exp.get("candidate_pool")
+        if pool:
+            if self._open(ev, "explore"):
+                return []
+            done = [t for t in ev.trials if t.get("phase") == "explore" and t.get("status") in ("done", "skipped", "cancelled")]
+            refused = sum(
+                1 for item in rejected_proposals(ev.state)
+                if item.get("phase", "explore") == "explore"
+            )
+            if len(done) + refused >= search_limit:
+                self._phase(ev, self._after_explore_phase(),
+                            "候选池搜索名额用完" + (f"（其中 {refused} 个被预检拒绝）" if refused else ""))
+                return []
+            feedback_on = bool(exp.get("feedback_reordering"))
+            proposal, audit = select_next_from_pool(ev, findings, pool=pool, feedback_reordering=feedback_on)
+            if proposal is None:
+                self._phase(ev, self._after_explore_phase(), "候选池已全部运行")
+                return []
+            proposal.params = {**self.base_params(ev, seed), **proposal.delta}
+            if feedback_on and audit is not None:
+                reorders = ev.state.setdefault("feedback_reorders", [])
+                if not reorders or reorders[-1].get("step_index") != audit["step_index"]:
+                    reorders.append(audit)
+            return [proposal]
+
+        # Legacy candidate_list (stratified batch enqueue)
         if not ev.state.get("explore_proposed"):
             ev.state["explore_proposed"] = True
             exclude = [base] + tried
@@ -160,10 +255,13 @@ class Planner:
                 return proposals
         if self._open(ev, "explore"):
             return []
-        self._phase(ev, "exploit", "候选已全部运行")
+        self._phase(ev, self._after_explore_phase(), "候选已全部运行")
         return []
 
     def _exploit(self, ev, findings) -> list[Proposal]:
+        if is_controlled(self.spec):
+            self._phase(ev, "confirm", "对照模式关闭利用阶段规则修改，直接进入确认")
+            return []
         self.refine.evaluate(ev)
         proposals = []
         for specialist in self.specialists:
@@ -181,7 +279,8 @@ class Planner:
         return []
 
     def _confirm(self, ev, findings) -> list[Proposal]:
-        self.refine.evaluate(ev)
+        if not is_controlled(self.spec):
+            self.refine.evaluate(ev)
         plan = ev.state.get("confirm_plan")
         if plan is None:
             plan = self._confirm_plan(ev)
@@ -194,7 +293,11 @@ class Planner:
                                               strategy="confirm", agent="planner", base_trial=item["trial_id"],
                                               rationale=f"确认 {item['trial_id']}（排名 {item['rank']}）：换新 seed {seed} 独立重跑",
                                               expected="与基线同 seed 配对比较"))
-            if plan["candidates"]:
+            # Run missing manual baseline trials on confirm_seeds whenever either:
+            # (a) we have non-baseline candidates to compare against baseline, OR
+            # (b) controlled mode recommended the manual baseline itself (reusing already measured confirm seeds).
+            need_baseline_confirm = bool(plan["candidates"]) or bool(plan.get("recommended_is_baseline"))
+            if need_baseline_confirm:
                 for seed in plan["seeds"]:
                     if not any(t["params"].get("seed") == seed and ev.is_baseline(t) and
                                (t.get("verdict") or {}).get("status") == "valid" for t in ev.trials):
@@ -206,7 +309,8 @@ class Planner:
                 return proposals
         if self._open(ev, "confirm"):
             return []
-        self._phase(ev, "done", "确认完成" if plan["candidates"] else plan.get("note"))
+        done_note = "确认完成" if (plan["candidates"] or plan.get("recommended_is_baseline")) else plan.get("note")
+        self._phase(ev, "done", done_note)
         return []
 
     def _done(self, ev, findings) -> list[Proposal]:
@@ -215,6 +319,7 @@ class Planner:
     # ---- confirmation plan -------------------------------------------------------------
     def _confirm_plan(self, ev) -> dict:
         seeds = confirm_seeds(self.spec)
+        controlled = is_controlled(self.spec)
         top_k = int(self.spec["confirm"]["top_k"])
         baseline_values = [ev.objective(t) for t in ev.valid("baseline") if ev.is_baseline(t)]
         reference = (sum(baseline_values) / len(baseline_values)) if baseline_values else None
@@ -231,7 +336,8 @@ class Planner:
             if not better:
                 continue
             params = {k: v for k, v in effective_params(trial).items() if k != "seed"}
-            params.update(ev.state.get("adopted") or {})
+            if not controlled:
+                params.update(ev.state.get("adopted") or {})
             candidates.append({"trial_id": trial["trial_id"], "rank": rank, "value": value, "params": params})
         # Fit the confirmation into the remaining trial budget: top-2 only when both fit.
         started = sum(1 for t in ev.trials if t.get("attempts"))
@@ -244,9 +350,61 @@ class Planner:
             need = len(seeds) * (len(chosen) + 1) + extra_baseline
             if need <= remaining or not chosen:
                 chosen.append(item)
+
+        recommended_is_baseline = False
+        recommended_params = None
         note = None
         if not candidates:
-            note = "没有候选在筛选中优于人工基线均值：人工基线未被超越，不需要确认"
-        elif len(seeds) + extra_baseline > remaining:
-            note = f"剩余 trial 预算 {remaining} 不足以完整确认（需要 {len(seeds) + extra_baseline}），报告中标注为未确认"
-        return {"seeds": seeds, "candidates": chosen, "note": note, "reference": reference}
+            if controlled:
+                recommended_is_baseline = True
+                recommended_params = {k: v for k, v in baseline_params(self.spec, seeds[0]).items() if k != "seed"}
+                if extra_baseline > remaining:
+                    note = (f"没有候选在筛选中优于人工基线均值，推荐人工基线；但剩余 trial 预算 {remaining} "
+                            f"不足以补齐 {extra_baseline} 个确认 seed")
+                else:
+                    note = "没有候选在筛选中优于人工基线均值：最终推荐人工基线，并采用其在确认 seed 上的实测值"
+            else:
+                note = "没有候选在筛选中优于人工基线均值：人工基线未被超越，不需要确认"
+        elif chosen:
+            recommended_params = dict(chosen[0]["params"])
+            if len(seeds) + extra_baseline > remaining:
+                note = f"剩余 trial 预算 {remaining} 不足以完整确认（需要 {len(seeds) + extra_baseline}），报告中标注为未确认"
+
+        return {
+            "seeds": seeds,
+            "candidates": chosen,
+            "note": note,
+            "reference": reference,
+            "recommended_is_baseline": recommended_is_baseline,
+            "recommended_params": recommended_params,
+        }
+
+    # ---- optional same-config same-seed reproduction proposals -------------------------
+    def reproduction_proposals(self, ev, source_trials: list[dict], *, repeats: int = 1) -> list[Proposal]:
+        """Build reproduction proposals carrying ``source_trial_id`` and ``repeat_index``."""
+        out: list[Proposal] = []
+        existing = {
+            (
+                t.get("source_trial_id") or (t.get("origin") or {}).get("source_trial_id"),
+                t.get("repeat_index") or (t.get("origin") or {}).get("repeat_index"),
+            )
+            for t in ev.trials
+        }
+        for trial in source_trials:
+            tid = trial["trial_id"]
+            params = effective_params(trial)
+            for repeat_index in range(1, int(repeats) + 1):
+                if (tid, repeat_index) in existing:
+                    continue
+                out.append(Proposal(
+                    delta={},
+                    params=params,
+                    phase="reproduction",
+                    strategy="reproduction",
+                    agent="verifier",
+                    base_trial=tid,
+                    kind="reproduction",
+                    rationale=f"同配置同 seed 复现核验 {tid}（第 {repeat_index} 次，{reproduction_key(tid, repeat_index)}）",
+                    expected="与原 trial 指标在预定容差内一致",
+                ))
+        return out

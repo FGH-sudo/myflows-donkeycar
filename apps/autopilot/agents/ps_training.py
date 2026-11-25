@@ -16,7 +16,7 @@ from __future__ import annotations
 from MyFlows.distributed.sync import max_socket_resnet_width
 from MyFlows.layers.resnet import BASIC_RESNETS
 
-from .base import Finding, Proposal, Specialist, cite
+from .base import Finding, Proposal, Specialist, cite, trial_metrics_view
 
 SYNC_BOUND = 0.5
 STRAGGLER_CV = 0.2
@@ -77,7 +77,7 @@ class PsTraining(Specialist):
         reference = self.single_best(evidence)
         if reference is None:
             return []
-        ref_tps = evidence.summary(reference).get("throughput_sps")
+        ref_tps = trial_metrics_view(evidence, reference).get("throughput_sps")
         ref_backend = (reference.get("params") or {}).get("conv_backend")
         rows = [{"trial_id": reference["trial_id"], "mode": "none", "workers": 1, "transport": "none",
                  "throughput_sps": ref_tps, "speedup": 1.0 if ref_tps else None, "sync_share": 0.0,
@@ -86,7 +86,7 @@ class PsTraining(Specialist):
             mode, workers, transport = _parallel(trial)
             if mode == "none":
                 continue
-            summary = evidence.summary(trial)
+            summary = trial_metrics_view(evidence, trial)
             dist = summary.get("distributed") or {}
             tps = summary.get("throughput_sps")
             backend = (trial.get("params") or {}).get("conv_backend")
@@ -101,10 +101,11 @@ class PsTraining(Specialist):
         findings = []
         for trial in evidence.finished():
             mode, workers, transport = _parallel(trial)
-            dist = evidence.summary(trial).get("distributed")
+            summary = trial_metrics_view(evidence, trial)
+            dist = summary.get("distributed")
             if mode == "none" or not dist:
                 continue
-            summary, tid, label = evidence.summary(trial), trial["trial_id"], _label(mode, workers, transport)
+            tid, label = trial["trial_id"], _label(mode, workers, transport)
             if dist["sync_share"] > SYNC_BOUND:
                 findings.append(Finding(
                     id=f"{self.name}:sync_bound:{tid}", agent=self.name, kind="sync_bound", trial_id=tid,
@@ -129,7 +130,7 @@ class PsTraining(Specialist):
         if rows and len(rows) == 1 and reference is not None:
             # Nothing ran in parallel: conclude when no worker count fits the GPU memory at all.
             batch = int((reference.get("params") or {}).get("batch", 1))
-            summary = evidence.summary(reference)
+            summary = trial_metrics_view(evidence, reference)
             fits = [(w, *memory_fit(summary, w)) for w in WORKERS if w <= batch]
             if fits and not any(ok for _, ok, _, _ in fits) and fits[0][2] is not None:
                 w, _, need, cap = fits[0]
@@ -171,7 +172,7 @@ class PsTraining(Specialist):
         batch = int(params.get("batch", 1))
         width = int(evidence.spec["fixed"].get("base_width", 64))
         arch = params.get("arch") or evidence.spec["fixed"].get("arch") or "resnet18"
-        summary = evidence.summary(reference)
+        summary = trial_metrics_view(evidence, reference)
         # A parallel layout is measured once per campaign: an adopted throughput knob (conv backend, num_workers)
         # changes the reference, but it acts on the single process and the workers alike.
         tried = {_parallel(t) for t in evidence.trials if t.get("status") != "skipped"}

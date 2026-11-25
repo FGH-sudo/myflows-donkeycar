@@ -740,6 +740,32 @@ class ConsoleApiTest(unittest.TestCase):
         self.assertNotIn("--workers", plain["command"])
         self.assertIn("单进程", plain["label"])
 
+    def test_autopilot_reflection_and_paired_preview_routes_are_mounted(self):
+        defaults = self.client.get("/api/autopilot/defaults").json()
+        self.assertIn("random_search", defaults["strategies"])
+        self.assertIn("retention_presets", defaults)
+        self.assertIn("irreversible_categories", defaults)
+        self.assertEqual(self.client.get("/api/autopilot/comparisons").json(), [])
+        self.assertEqual(self.client.get("/api/autopilot/comparisons/missing-group").status_code, 404)
+        self.assertEqual(self.client.get("/api/autopilot/comparisons/..%2Fescape").status_code, 404)
+        prev = self.client.post(
+            "/api/autopilot/experiments/preview",
+            json={
+                "kind": "feedback_ablation",
+                "mode": "dev",
+                "search_seeds": [0, 1],
+                "baseline_seeds": [1, 2],
+                "confirm_seeds": [101, 102],
+                "search_trial_budget": 4,
+                "fixed": {"max_samples": 100, "val_size": 10, "epochs": 1, "device": "cpu", "conv_backend": "numpy"},
+            },
+        )
+        self.assertEqual(prev.status_code, 200, prev.text)
+        body = prev.json()
+        self.assertEqual(body["search_space"]["pool_size"], 62)
+        self.assertEqual(body["phase_budget"]["search_trial_budget"], 4)
+        self.assertIn("varying_factor", body)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .base import Finding, Proposal, Specialist
+from .base import Finding, Proposal, Specialist, trial_metrics_view, unwrap_metrics_summary
 from .benchmark import Benchmark
 from .gpu_monitor import GpuMonitor
 from .transfer import TransferLearning
@@ -27,4 +27,14 @@ def build_specialists(names: list[str], **context) -> list[Specialist]:
     return out
 
 
-__all__ = ["Benchmark", "Finding", "GpuMonitor", "Proposal", "Specialist", "TransferLearning", "build_specialists"]
+__all__ = [
+    "Benchmark",
+    "Finding",
+    "GpuMonitor",
+    "Proposal",
+    "Specialist",
+    "TransferLearning",
+    "build_specialists",
+    "trial_metrics_view",
+    "unwrap_metrics_summary",
+]
