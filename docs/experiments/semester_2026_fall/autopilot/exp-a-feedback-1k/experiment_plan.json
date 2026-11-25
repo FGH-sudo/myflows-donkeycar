@@ -1,0 +1,242 @@
+{
+  "group_id": "exp-a-feedback-1k",
+  "kind": "feedback_ablation",
+  "title": "实验 A：逐轮反馈消融（1,000 帧固定时间块划分 · RTX 4060 实测）",
+  "varying_factor": "逐轮反馈是否可改序候补池（对照组按冻结初始顺序依次运行；实验组从同一池与初序出发，按 Finding 与规则优先选中池内未运行配置）",
+  "fixed_invariants": {
+    "objective": {
+      "metric": "val_angle_mae",
+      "direction": "minimize"
+    },
+    "best_metric": "val_angle_mae",
+    "baseline": {
+      "lr": 0.001,
+      "batch": 2,
+      "num_workers": 0,
+      "seeds": [
+        1,
+        2
+      ]
+    },
+    "fixed": {
+      "max_samples": 1000,
+      "epochs": 2,
+      "val_size": 100,
+      "test_size": 100,
+      "split_kind": "time_block",
+      "block_size": 20,
+      "split_seed": 42,
+      "split_file": "runs/autopilot/splits/donkey-1000-val100-test100-tb20g5c2-s42.json",
+      "dtype": "float32",
+      "device": "cuda",
+      "conv_backend": "cuda_native_register",
+      "base_width": 16,
+      "stem": "cifar",
+      "best_metric": "val_angle_mae"
+    },
+    "online": {
+      "divergence_windows": 3,
+      "divergence_factor": 3.0,
+      "window_steps": 10,
+      "hang_timeout_s": 120.0,
+      "gpu_idle_pct": 35.0,
+      "explosion_factor": 100.0
+    },
+    "rollback": {
+      "enabled": false,
+      "max_rollbacks": 2,
+      "lr_factor": 0.5,
+      "state_every": 100,
+      "oom_half_batch": false
+    },
+    "llm": {
+      "enabled": false,
+      "max_calls": 30,
+      "max_total_tokens": 414000
+    },
+    "retention": {
+      "preset": "keep_baseline_and_top_k",
+      "keep_baseline": true,
+      "keep_top_k": 2,
+      "cleanup_temp_states": true,
+      "prune_unranked_checkpoints": true,
+      "allow_overwrite_artifacts": false,
+      "confirmed_by_operator": true,
+      "confirmed_unix_s": null,
+      "drop_trial_states_on_finish": true,
+      "prune_checkpoints_on_finish": true
+    },
+    "experience_snapshot": "D:\\DL\\testmyflow\\docs\\experiments\\semester_2026_fall\\autopilot\\pilot-1k-20261125\\initial_knowledge_snapshot.jsonl"
+  },
+  "search_space": {
+    "keys": [
+      "batch",
+      "lr"
+    ],
+    "lr_bounds": [
+      0.0001,
+      0.001
+    ],
+    "lr_values": [
+      0.0001,
+      0.000112,
+      0.000126,
+      0.000141,
+      0.000158,
+      0.000178,
+      0.0002,
+      0.000224,
+      0.000251,
+      0.000282,
+      0.000316,
+      0.000355,
+      0.000398,
+      0.000447,
+      0.000501,
+      0.000562,
+      0.000631,
+      0.000708,
+      0.000794,
+      0.000891,
+      0.001
+    ],
+    "batch": [
+      1,
+      2,
+      4
+    ],
+    "pool_size": 62,
+    "warm_start_count": 0,
+    "include_reference": false
+  },
+  "seeds": {
+    "search_seeds": [
+      0,
+      1,
+      2
+    ],
+    "baseline_seeds": [
+      1,
+      2
+    ],
+    "screen_seed": 1,
+    "confirm_seeds": [
+      101,
+      102,
+      103
+    ]
+  },
+  "phase_budget": {
+    "baseline_trials": 2,
+    "search_trial_budget": 6,
+    "confirm_trial_budget": 6,
+    "confirm_candidate_trials": 3,
+    "confirm_baseline_extra_trials": 3,
+    "total_max_trials": 14,
+    "search_seconds_budget": 260.0,
+    "confirm_seconds_budget": 260.0,
+    "eval_seconds_budget": null,
+    "total_wall_time_s": 720.0,
+    "trial_timeout_s": 90.0
+  },
+  "execution_order": [
+    {
+      "search_seed": 0,
+      "arm_order": [
+        "control",
+        "treatment"
+      ],
+      "campaign_ids": [
+        "exp-a-feedback-1k-s0-ctrl",
+        "exp-a-feedback-1k-s0-treat"
+      ]
+    },
+    {
+      "search_seed": 1,
+      "arm_order": [
+        "treatment",
+        "control"
+      ],
+      "campaign_ids": [
+        "exp-a-feedback-1k-s1-treat",
+        "exp-a-feedback-1k-s1-ctrl"
+      ]
+    },
+    {
+      "search_seed": 2,
+      "arm_order": [
+        "control",
+        "treatment"
+      ],
+      "campaign_ids": [
+        "exp-a-feedback-1k-s2-ctrl",
+        "exp-a-feedback-1k-s2-treat"
+      ]
+    }
+  ],
+  "manifest": {
+    "group_id": "exp-a-feedback-1k",
+    "kind": "feedback_ablation",
+    "title": "实验 A：逐轮反馈消融（1,000 帧固定时间块划分 · RTX 4060 实测）",
+    "varying_factor": "逐轮反馈是否可改序候补池（对照组按冻结初始顺序依次运行；实验组从同一池与初序出发，按 Finding 与规则优先选中池内未运行配置）",
+    "shared_budget": {
+      "baseline_trials": 2,
+      "search_trial_budget": 6,
+      "confirm_trial_budget": 6,
+      "confirm_candidate_trials": 3,
+      "confirm_baseline_extra_trials": 3,
+      "total_max_trials": 14,
+      "search_seconds_budget": 260.0,
+      "confirm_seconds_budget": 260.0,
+      "eval_seconds_budget": null,
+      "total_wall_time_s": 720.0,
+      "trial_timeout_s": 90.0
+    },
+    "seeds": {
+      "search_seeds": [
+        0,
+        1,
+        2
+      ],
+      "baseline_seeds": [
+        1,
+        2
+      ],
+      "screen_seed": 1,
+      "confirm_seeds": [
+        101,
+        102,
+        103
+      ]
+    },
+    "pairs": [
+      {
+        "search_seed": 0,
+        "arm_order": [
+          "control",
+          "treatment"
+        ],
+        "control": "exp-a-feedback-1k-s0-ctrl",
+        "treatment": "exp-a-feedback-1k-s0-treat"
+      },
+      {
+        "search_seed": 1,
+        "arm_order": [
+          "treatment",
+          "control"
+        ],
+        "treatment": "exp-a-feedback-1k-s1-treat",
+        "control": "exp-a-feedback-1k-s1-ctrl"
+      },
+      {
+        "search_seed": 2,
+        "arm_order": [
+          "control",
+          "treatment"
+        ],
+        "control": "exp-a-feedback-1k-s2-ctrl",
+        "treatment": "exp-a-feedback-1k-s2-treat"
+      }
+    ]
+  }
+}

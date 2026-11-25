@@ -1,0 +1,141 @@
+{
+  "schema_version": 1,
+  "campaign_id": "pilot-1k-20261125",
+  "generated_unix_s": 1795620298.1323712,
+  "split": {
+    "split_file": "runs/autopilot/splits/donkey-1000-val100-test100-tb20g5c2-s42.json",
+    "split_hash": "c79822c4d87cb29df0443c4892b933ede81735201a5dae4279a2386e7aeddaa1",
+    "val_hash": "3740aef55c8a62891e2cf0f00077cf466318e8f77f48d066e374ce228ad882c7",
+    "test_hash": "2937e6c69c8e14d7a7363f52fd24eee5aea2098535fb94f7fc7e926b5e4c6c65",
+    "train_count": 725,
+    "val_count": 100,
+    "test_count": 100,
+    "source_count": 1000,
+    "kind": "time_block",
+    "purged": 75,
+    "block_size": 20,
+    "contract": 2,
+    "data": "mycar/data",
+    "data_hash": "73053b1f124396378fc344352ac7adf2e71038950d1bd8ac5824d1557887b26e"
+  },
+  "image_content_digest": {
+    "algorithm": "sha256",
+    "digest": "922ce3afc220c83080226c0a5102c595fbe0dbef339bb3cf04f49059e98f4cc8",
+    "image_count": 1000,
+    "total_bytes": 5710489,
+    "missing_images": [],
+    "scope": "catalog",
+    "max_samples": 1000
+  },
+  "code": {
+    "repos": {
+      "root": {
+        "head": "1d83aba71debeeba3c6f942d1f1c7d33cb9b1ccb",
+        "dirty_hash": "745bbb624a0b3f03cb04a394a04cde6773b5e2cd65ea10eb4e2566ad858d4eff",
+        "dirty_files": [
+          "apps/autopilot/actions.py",
+          "apps/autopilot/agents/__init__.py",
+          "apps/autopilot/agents/base.py",
+          "apps/autopilot/agents/benchmark.py",
+          "apps/autopilot/agents/gpu_monitor.py",
+          "apps/autopilot/agents/operator_opt.py",
+          "apps/autopilot/agents/ps_training.py",
+          "apps/autopilot/agents/transfer.py",
+          "apps/autopilot/comparison.py",
+          "apps/autopilot/dsh/agent_tools.py",
+          "apps/autopilot/evidence.py",
+          "apps/autopilot/executor.py",
+          "apps/autopilot/memory.py",
+          "apps/autopilot/planner.py",
+          "apps/autopilot/pocketflow_demo.py",
+          "apps/autopilot/provenance.py",
+          "apps/autopilot/replay.py",
+          "apps/autopilot/reporter.py",
+          "apps/autopilot/rollback.py",
+          "apps/autopilot/scheduler.py",
+          "apps/autopilot/service.py",
+          "apps/autopilot/spec.py",
+          "apps/autopilot/state.py",
+          "apps/autopilot/strategies/__init__.py",
+          "apps/autopilot/strategies/candidate_list.py",
+          "apps/autopilot/strategies/random_search.py",
+          "apps/autopilot/strategies/rule_refine.py",
+          "apps/autopilot/strategies/tpe.py",
+          "apps/autopilot/verifier.py",
+          "apps/console/autopilot_api.py",
+          "scripts/run_autopilot_ablation.py",
+          "tests/system/test_autopilot_ablation.py",
+          "tests/system/test_autopilot_actions.py",
+          "tests/system/test_autopilot_api.py",
+          "tests/system/test_autopilot_evidence_replay.py",
+          "tests/system/test_autopilot_reflection_flow.py",
+          "tests/test_console_backend.py"
+        ]
+      },
+      "MyFlows": {
+        "head": "470a343ced0bd56d8ca274b3c63b42958d10880a",
+        "dirty_hash": null,
+        "dirty_files": []
+      }
+    },
+    "code_hash": "c075049b35dbbb5b393c577cf25b4c3a3b15b3eafd74c60599425fc06a09dd19"
+  },
+  "experience_snapshot": {
+    "source_path": "D:\\DL\\testmyflow\\runs\\autopilot\\knowledge.jsonl",
+    "snapshot_path": "D:\\DL\\testmyflow\\docs\\experiments\\semester_2026_fall\\autopilot\\pilot-1k-20261125\\initial_knowledge_snapshot.jsonl",
+    "sha256": "5be01703310cae1c377c9d8a34884d3af2b8ebd02373cd11f0f76bd2079b8249",
+    "fact_count": 4,
+    "created_unix_s": 1795620064.5588853,
+    "initial_sha256": "5be01703310cae1c377c9d8a34884d3af2b8ebd02373cd11f0f76bd2079b8249"
+  },
+  "measured_1k": {
+    "trials_started": 12,
+    "attempts": 12,
+    "gpu_run_s": 162.23512721061707,
+    "queue_wait_s": 0.008002799997484544,
+    "eval_gpu_s": 11.232744932174683,
+    "total_gpu_s": 173.46787214279175,
+    "trial_gpu_s_mean": 13.52,
+    "trial_gpu_s_median": 12.635,
+    "trial_gpu_s_max": 21.468,
+    "vram_peak_mb_max": 629.4
+  },
+  "recommended_shared_budget_1k": {
+    "trial_timeout_s": 64.4,
+    "max_gpu_memory_mb": 7600,
+    "online": {
+      "divergence_windows": 3,
+      "divergence_factor": 3.0,
+      "window_steps": 10,
+      "hang_timeout_s": 120.0,
+      "gpu_idle_pct": 35.0,
+      "explosion_factor": 100.0
+    },
+    "baseline_seeds": [
+      1,
+      2
+    ],
+    "confirm_seeds": [
+      101,
+      102,
+      103
+    ],
+    "search_trial_budget": 8,
+    "confirm_trial_budget": 6,
+    "search_seconds_budget": 162.2,
+    "confirm_seconds_budget": 129.8
+  },
+  "full_dataset_49_trial_manifest": {
+    "source_reference": "runs/autopilot/formal-full-002/campaign.json (13 trials, 11,659 s GPU)",
+    "baseline_trials": 3,
+    "search_trial_budget": 40,
+    "confirm_trial_budget": 6,
+    "total_max_trials": 49,
+    "estimated_per_trial_s": 896.8,
+    "estimated_per_arm_s": 43945.5,
+    "estimated_per_arm_hours": 12.21,
+    "recommended_search_seconds_budget": 44842.0,
+    "recommended_confirm_seconds_budget": 7534.0,
+    "recommended_trial_timeout_s": 2400.0
+  }
+}

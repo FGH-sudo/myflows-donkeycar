@@ -23,6 +23,7 @@
 | [原生池化对照报告](experiments/semester_2026_fall/stage1/native_pool_report.md) | 原生 C/C++ 调度最大池化与 CuPy 对照 | 2026-09-06 |
 | [CUDA 第 19 讲实验报告](experiments/semester_2026_fall/cuda_lecture19/README.md) | 按 CUDA 编程课件修正数值实现（Adam、默认 dtype、BN、交叉熵、FP64 规约）；矩阵乘 kernel 精度/性能与 Nsight Compute；与修改前代码的算子精度、ResNet18 梯度与每步耗时对照；寄存器分块 GEMM 接入原生卷积（与 cuBLAS 并列，默认寄存器分块）；Triton 决定不做 | 2026-10-22 |
 | [autopilot_agent_spec.md](autopilot_agent_spec.md) | AutoPilot Agent 开发 Spec：规则内核（六组件、五个子 Agent）、控制台集成、DeepSeek Harness 接入（含最小验证结论与权限设计）、测试与里程碑 | v0.3（2026-10-23），M0–M6 于 2026-10-27 全部实现；第三阶段 S10 增量于 2026-11-08 实现 |
+| [AutoPilot 下一阶段开发计划](autopilot_reflection_plan.md) | 第 23、25 讲对应的决策证据、工具接口、回滚演示，以及反馈消融和随机搜索与 TPE 的同预算实验 | 规划草案（2026-11-25） |
 | [system_design.md](system_design.md) | 当前系统结构，不包含尚未实现的能力；第 11 节为第二个模拟器与无人值守采集 | 当前有效（2026-11-16 按代码同步） |
 | [module_design.md](module_design.md) | 当前有效模块和运行入口 | 当前有效（2026-11-16 按代码同步） |
 | [development_environment.md](development_environment.md) | Python、CUDA、Nsight、控制台前端 Node 工程、依赖锁定与两个模拟器的安装 | 当前有效（2026-11-16：Udacity 模拟器） |

@@ -1,0 +1,155 @@
+{
+  "group_id": "exp-a-feedback-1k",
+  "kind": "feedback_ablation",
+  "shared_budget": {
+    "baseline_trials": 2,
+    "search_trial_budget": 6,
+    "confirm_trial_budget": 6,
+    "confirm_candidate_trials": 3,
+    "confirm_baseline_extra_trials": 3,
+    "total_max_trials": 14,
+    "search_seconds_budget": 260.0,
+    "confirm_seconds_budget": 260.0,
+    "eval_seconds_budget": null,
+    "total_wall_time_s": 720.0,
+    "trial_timeout_s": 90.0
+  },
+  "seeds": {
+    "search_seeds": [
+      0,
+      1,
+      2
+    ],
+    "baseline_seeds": [
+      1,
+      2
+    ],
+    "screen_seed": 1,
+    "confirm_seeds": [
+      101,
+      102,
+      103
+    ]
+  },
+  "campaign_ids": [
+    "exp-a-feedback-1k-s0-ctrl",
+    "exp-a-feedback-1k-s0-treat",
+    "exp-a-feedback-1k-s1-ctrl",
+    "exp-a-feedback-1k-s1-treat",
+    "exp-a-feedback-1k-s2-ctrl",
+    "exp-a-feedback-1k-s2-treat"
+  ],
+  "pairs": [
+    {
+      "search_seed": 0,
+      "arm_order": [
+        "control",
+        "treatment"
+      ],
+      "control": "exp-a-feedback-1k-s0-ctrl",
+      "treatment": "exp-a-feedback-1k-s0-treat"
+    },
+    {
+      "search_seed": 1,
+      "arm_order": [
+        "treatment",
+        "control"
+      ],
+      "treatment": "exp-a-feedback-1k-s1-treat",
+      "control": "exp-a-feedback-1k-s1-ctrl"
+    },
+    {
+      "search_seed": 2,
+      "arm_order": [
+        "control",
+        "treatment"
+      ],
+      "control": "exp-a-feedback-1k-s2-ctrl",
+      "treatment": "exp-a-feedback-1k-s2-treat"
+    }
+  ],
+  "provenance_checks": {
+    "split_hash": {
+      "values": [
+        "c79822c4d87cb29df0443c4892b933ede81735201a5dae4279a2386e7aeddaa1"
+      ],
+      "present": 6,
+      "total": 6,
+      "consistent": true
+    },
+    "val_hash": {
+      "values": [
+        "3740aef55c8a62891e2cf0f00077cf466318e8f77f48d066e374ce228ad882c7"
+      ],
+      "present": 6,
+      "total": 6,
+      "consistent": true
+    },
+    "data_hash": {
+      "values": [
+        "73053b1f124396378fc344352ac7adf2e71038950d1bd8ac5824d1557887b26e"
+      ],
+      "present": 6,
+      "total": 6,
+      "consistent": true
+    },
+    "image_content_digest": {
+      "values": [
+        "922ce3afc220c83080226c0a5102c595fbe0dbef339bb3cf04f49059e98f4cc8"
+      ],
+      "present": 6,
+      "total": 6,
+      "consistent": true
+    },
+    "code_hash": {
+      "values": [
+        "6004f113be8ff25d033787717f80e2a10131b886e4fc4768d32def61a00f205d"
+      ],
+      "present": 6,
+      "total": 6,
+      "consistent": true
+    },
+    "experience_snapshot_sha256": {
+      "values": [
+        "5be01703310cae1c377c9d8a34884d3af2b8ebd02373cd11f0f76bd2079b8249"
+      ],
+      "present": 6,
+      "total": 6,
+      "consistent": true
+    },
+    "all_consistent": true
+  },
+  "file_hashes": {
+    "exp-a-feedback-1k-s0-ctrl/campaign.json": "57f16acba1aecfc3fd56a41fdb152d8c3db40c62a6784702bd35a31aa2892489",
+    "exp-a-feedback-1k-s0-ctrl/events.jsonl": "3a5a0ae75b433047bdf57ebb9c1b048266f779b114b5e6ed54d5fc5694f260dc",
+    "exp-a-feedback-1k-s0-ctrl/report/confirmation.json": "6c0c8036a19efdf049350534c4f83646ca1e02f491cc90204facbc64ff124d2f",
+    "exp-a-feedback-1k-s0-ctrl/report/report.md": "ac30b1d6a20978241d4e25b2247ce9285bd6bbc1c81185da9337f729eb6f736b",
+    "exp-a-feedback-1k-s0-ctrl/report/test-eval/evaluation.json": "304e4f16ffa3a62efba387d14738c080117c0ca19c9d05207cc4e7860fc97eb4",
+    "exp-a-feedback-1k-s0-treat/campaign.json": "cbf12de62f14f757873826244b01f612668585b6d9cd3aa26a099782391e6cb3",
+    "exp-a-feedback-1k-s0-treat/events.jsonl": "ecb1da29922812ebf27df7633142ab1b474c6fd2144e22033c314d2a43f0329d",
+    "exp-a-feedback-1k-s0-treat/report/confirmation.json": "6c0c8036a19efdf049350534c4f83646ca1e02f491cc90204facbc64ff124d2f",
+    "exp-a-feedback-1k-s0-treat/report/report.md": "01c2b10c61837d431fa39c8d8935aa4c8e4ad7112bcfe4512b4740f426b9ca5c",
+    "exp-a-feedback-1k-s0-treat/report/test-eval/evaluation.json": "90e0adcf98bc8dbc41cab7c06bf738bd8b12d5f5528a367e4e45fc0d5e40bbb2",
+    "exp-a-feedback-1k-s1-ctrl/campaign.json": "2d4c34aa7890db3d44ada8bf848276f8a9e44f8135df4d0dbe7cb6bdca7517aa",
+    "exp-a-feedback-1k-s1-ctrl/events.jsonl": "18ddc8b10e7a16cea46d7f9f457d1527bb004a5a9aa76fea407af32e513290cc",
+    "exp-a-feedback-1k-s1-ctrl/report/confirmation.json": "32a7b3ebf78784acd7aceb0eba533e2ebe98f36d9decee50110d38bc1abf474d",
+    "exp-a-feedback-1k-s1-ctrl/report/report.md": "b71680f0068dba4483f1738d28e47345a7a7ac0e77eac2988304c960d6aaf42a",
+    "exp-a-feedback-1k-s1-ctrl/report/test-eval/evaluation.json": "974496d97514519c56503c4522d391133bfe1560f15f83b08e2a615e22c536c1",
+    "exp-a-feedback-1k-s1-treat/campaign.json": "042a6a4851b078b1e8fd920bd729b4c0ad6ecdf7f98545b1c0849da43a27f000",
+    "exp-a-feedback-1k-s1-treat/events.jsonl": "9414f5fe29d9c8d862bffe38a5dac5577e67d727deb05eaddd84fe446b8522ac",
+    "exp-a-feedback-1k-s1-treat/report/confirmation.json": "32a7b3ebf78784acd7aceb0eba533e2ebe98f36d9decee50110d38bc1abf474d",
+    "exp-a-feedback-1k-s1-treat/report/report.md": "c5320f9adb3f3aa53bd1c7e953d09b2107cf7e3c871f3c07346207d84ce99e01",
+    "exp-a-feedback-1k-s1-treat/report/test-eval/evaluation.json": "f8b26badcc802f89785578acd6a4aeee57bdd33817ce92616ffea9385b8a91f3",
+    "exp-a-feedback-1k-s2-ctrl/campaign.json": "5c6e854eff659e0fdc5c2c7e037fa8c5b87e7ebc0577d40b6cedc363ac621dc9",
+    "exp-a-feedback-1k-s2-ctrl/events.jsonl": "436ec3c66726892d0b5500db0b1907cdaa10933dce470c1a36adaf34ad361539",
+    "exp-a-feedback-1k-s2-ctrl/report/confirmation.json": "32a7b3ebf78784acd7aceb0eba533e2ebe98f36d9decee50110d38bc1abf474d",
+    "exp-a-feedback-1k-s2-ctrl/report/report.md": "2353171a1f569fbb05eab6f283b0dd689f3cb19cafd27b3ea8c9468ae41d2ac1",
+    "exp-a-feedback-1k-s2-ctrl/report/test-eval/evaluation.json": "e4d1a7bf36fac9ca541213ecf834aa1e0410e8717e956ef5a61f5674cf6691ad",
+    "exp-a-feedback-1k-s2-treat/campaign.json": "30c6cd74e8fa2011d03de880bad9475e233fa82f5da71db58e58e5e37fb2f547",
+    "exp-a-feedback-1k-s2-treat/events.jsonl": "b63fce00a4acfe2f8d66fd4d064659a18283e4c274e03641a1b7ae6172fe94aa",
+    "exp-a-feedback-1k-s2-treat/report/confirmation.json": "32a7b3ebf78784acd7aceb0eba533e2ebe98f36d9decee50110d38bc1abf474d",
+    "exp-a-feedback-1k-s2-treat/report/report.md": "1e7765d942b4edce173de7de4720554d8dd6fd378f94e81808987142aa9c878c",
+    "exp-a-feedback-1k-s2-treat/report/test-eval/evaluation.json": "7a5e9eee99548a838c79c28bea0df8eaecad9e4d2be23cf71545fd9746fc1929",
+    "split:runs/autopilot/splits/donkey-1000-val100-test100-tb20g5c2-s42.json": "c79822c4d87cb29df0443c4892b933ede81735201a5dae4279a2386e7aeddaa1"
+  }
+}

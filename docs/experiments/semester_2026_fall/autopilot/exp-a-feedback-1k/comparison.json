@@ -1,0 +1,2269 @@
+{
+  "schema_version": 1,
+  "generated_unix_s": 1795623262.1738472,
+  "group_id": "exp-a-feedback-1k",
+  "kind": "feedback_ablation",
+  "title": "实验 A：逐轮反馈消融（1,000 帧固定时间块划分 · RTX 4060 实测）",
+  "metric": "val_angle_mae",
+  "direction": "minimize",
+  "varying_factor": "逐轮反馈是否可改序候补池（对照组按冻结初始顺序依次运行；实验组从同一池与初序出发，按 Finding 与规则优先选中池内未运行配置）",
+  "pairs": [
+    {
+      "search_seed": 0,
+      "arm_order": [
+        "control",
+        "treatment"
+      ],
+      "control": {
+        "campaign_id": "exp-a-feedback-1k-s0-ctrl",
+        "arm": "control",
+        "strategy": "candidate_list",
+        "status": "completed",
+        "phase": "done",
+        "stop_reason": "预算用完（trial 数）",
+        "recommended_is_baseline": false,
+        "recommended_trial_id": "t003",
+        "recommended_params": {
+          "lr": 0.000708,
+          "batch": 2,
+          "num_workers": 0
+        },
+        "confirm_seeds_expected": [
+          101,
+          102,
+          103
+        ],
+        "confirm_values": {
+          "101": 0.036572190737351774,
+          "102": 0.0329596533626318,
+          "103": 0.038478421308100225
+        },
+        "confirm_final_values": {
+          "101": 0.09788367699831724,
+          "102": 0.0329596533626318,
+          "103": 0.038478421308100225
+        },
+        "confirm_mean": 0.0360034218026946,
+        "confirm_std": 0.0028030025837939825,
+        "confirm_final_mean": 0.05644058388968309,
+        "n_confirm_actual": 3,
+        "n_confirm_expected": 3,
+        "confirm_complete": true,
+        "baseline_confirm_values": {
+          "101": 0.028298829104751348,
+          "102": 0.047793278321623806,
+          "103": 0.03384432186372578
+        },
+        "baseline_confirm_mean": 0.036645476430033644,
+        "baseline_noise_std": 0.0029352328934652136,
+        "test_eval_mean": 0.0415413206705125,
+        "test_eval_values": {
+          "t003": 0.0417276231572032,
+          "t009": 0.038827499963808805,
+          "t010": 0.051163384271785614,
+          "t011": 0.0344467752892524
+        },
+        "gpu_run_s": 186.4633,
+        "queue_wait_s": 0.0133,
+        "eval_gpu_s": 15.0966,
+        "total_gpu_s": 201.5599,
+        "precheck_rejected": 0,
+        "precheck_rejected_gpu_s": 0.0,
+        "by_phase": {
+          "baseline": {
+            "trials_started": 2,
+            "trials_committed": 2,
+            "trials_done": 2,
+            "attempts": 2,
+            "run_s": 23.67581033706665,
+            "queue_wait_s": 0.0020693999977083877,
+            "precheck_rejected": 0,
+            "precheck_rejected_gpu_s": 0.0
+          },
+          "explore": {
+            "trials_started": 6,
+            "trials_committed": 6,
+            "trials_done": 6,
+            "attempts": 6,
+            "run_s": 89.0599992275238,
+            "queue_wait_s": 0.004152099998464109,
+            "precheck_rejected": 0,
+            "precheck_rejected_gpu_s": 0.0
+          },
+          "exploit": {
+            "trials_started": 0,
+            "trials_committed": 0,
+            "trials_done": 0,
+            "attempts": 0,
+            "run_s": 0,
+            "queue_wait_s": 0,
+            "precheck_rejected": 0,
+            "precheck_rejected_gpu_s": 0.0
+          },
+          "confirm": {
+            "trials_started": 6,
+            "trials_committed": 6,
+            "trials_done": 6,
+            "attempts": 6,
+            "run_s": 73.7274911403656,
+            "queue_wait_s": 0.007034200003545266,
+            "precheck_rejected": 0,
+            "precheck_rejected_gpu_s": 0.0
+          },
+          "reproduction": {
+            "trials_started": 0,
+            "trials_committed": 0,
+            "trials_done": 0,
+            "attempts": 0,
+            "run_s": 0,
+            "queue_wait_s": 0,
+            "precheck_rejected": 0,
+            "precheck_rejected_gpu_s": 0.0
+          }
+        },
+        "trials_total": 14,
+        "trials_started": 14,
+        "attempts_total": 14,
+        "valid_trials": 14,
+        "failed_trials": 0,
+        "invalid_trials": 0,
+        "early_stop_trials": 0,
+        "cancelled_trials": 0,
+        "skipped_trials": 0,
+        "rollbacks": 0,
+        "infra_retries": 0,
+        "human_interventions": 0,
+        "feedback_reorder_count": 0,
+        "feedback_decision_count": 0,
+        "feedback_rules_used": {},
+        "attempt_verdict_count": 14,
+        "failure_categories": {
+          "platform": 0,
+          "code": 0,
+          "training": 0,
+          "config": 0
+        },
+        "provenance": {
+          "split_file": "runs/autopilot/splits/donkey-1000-val100-test100-tb20g5c2-s42.json",
+          "split_hash": "c79822c4d87cb29df0443c4892b933ede81735201a5dae4279a2386e7aeddaa1",
+          "val_hash": "3740aef55c8a62891e2cf0f00077cf466318e8f77f48d066e374ce228ad882c7",
+          "data_hash": "73053b1f124396378fc344352ac7adf2e71038950d1bd8ac5824d1557887b26e",
+          "image_content_digest": "922ce3afc220c83080226c0a5102c595fbe0dbef339bb3cf04f49059e98f4cc8",
+          "code_hash": "6004f113be8ff25d033787717f80e2a10131b886e4fc4768d32def61a00f205d",
+          "experience_snapshot_sha256": "5be01703310cae1c377c9d8a34884d3af2b8ebd02373cd11f0f76bd2079b8249"
+        }
+      },
+      "treatment": {
+        "campaign_id": "exp-a-feedback-1k-s0-treat",
+        "arm": "treatment",
+        "strategy": "candidate_list",
+        "status": "completed",
+        "phase": "done",
+        "stop_reason": "预算用完（trial 数）",
+        "recommended_is_baseline": false,
+        "recommended_trial_id": "t003",
+        "recommended_params": {
+          "lr": 0.000708,
+          "batch": 2,
+          "num_workers": 0
+        },
+        "confirm_seeds_expected": [
+          101,
+          102,
+          103
+        ],
+        "confirm_values": {
+          "101": 0.036572190737351774,
+          "102": 0.0329596533626318,
+          "103": 0.038478421308100225
+        },
+        "confirm_final_values": {
+          "101": 0.09788367699831724,
+          "102": 0.0329596533626318,
+          "103": 0.038478421308100225
+        },
+        "confirm_mean": 0.0360034218026946,
+        "confirm_std": 0.0028030025837939825,
+        "confirm_final_mean": 0.05644058388968309,
+        "n_confirm_actual": 3,
+        "n_confirm_expected": 3,
+        "confirm_complete": true,
+        "baseline_confirm_values": {
+          "101": 0.028298829104751348,
+          "102": 0.047793278321623806,
+          "103": 0.03384432186372578
+        },
+        "baseline_confirm_mean": 0.036645476430033644,
+        "baseline_noise_std": 0.0029352328934652136,
+        "test_eval_mean": 0.0415413206705125,
+        "test_eval_values": {
+          "t003": 0.0417276231572032,
+          "t009": 0.038827499963808805,
+          "t010": 0.051163384271785614,
+          "t011": 0.0344467752892524
+        },
+        "gpu_run_s": 184.1324,
+        "queue_wait_s": 0.0101,
+        "eval_gpu_s": 15.2466,
+        "total_gpu_s": 199.379,
+        "precheck_rejected": 0,
+        "precheck_rejected_gpu_s": 0.0,
+        "by_phase": {
+          "baseline": {
+            "trials_started": 2,
+            "trials_committed": 2,
+            "trials_done": 2,
+            "attempts": 2,
+            "run_s": 24.42470097541809,
+            "queue_wait_s": 0.001556800001708325,
+            "precheck_rejected": 0,
+            "precheck_rejected_gpu_s": 0.0
+          },
+          "explore": {
+            "trials_started": 6,
+            "trials_committed": 6,
+            "trials_done": 6,
+            "attempts": 6,
+            "run_s": 85.4152307510376,
+            "queue_wait_s": 0.004037200000311714,
+            "precheck_rejected": 0,
+            "precheck_rejected_gpu_s": 0.0
+          },
+          "exploit": {
+            "trials_started": 0,
+            "trials_committed": 0,
+            "trials_done": 0,
+            "attempts": 0,
+            "run_s": 0,
+            "queue_wait_s": 0,
+            "precheck_rejected": 0,
+            "precheck_rejected_gpu_s": 0.0
+          },
+          "confirm": {
+            "trials_started": 6,
+            "trials_committed": 6,
+            "trials_done": 6,
+            "attempts": 6,
+            "run_s": 74.2924292087555,
+            "queue_wait_s": 0.004518800004007062,
+            "precheck_rejected": 0,
+            "precheck_rejected_gpu_s": 0.0
+          },
+          "reproduction": {
+            "trials_started": 0,
+            "trials_committed": 0,
+            "trials_done": 0,
+            "attempts": 0,
+            "run_s": 0,
+            "queue_wait_s": 0,
+            "precheck_rejected": 0,
+            "precheck_rejected_gpu_s": 0.0
+          }
+        },
+        "trials_total": 14,
+        "trials_started": 14,
+        "attempts_total": 14,
+        "valid_trials": 14,
+        "failed_trials": 0,
+        "invalid_trials": 0,
+        "early_stop_trials": 0,
+        "cancelled_trials": 0,
+        "skipped_trials": 0,
+        "rollbacks": 0,
+        "infra_retries": 0,
+        "human_interventions": 0,
+        "feedback_reorder_count": 5,
+        "feedback_decision_count": 6,
+        "feedback_rules_used": {
+          "accuracy_neighborhood_feedback": 5
+        },
+        "attempt_verdict_count": 14,
+        "failure_categories": {
+          "platform": 0,
+          "code": 0,
+          "training": 0,
+          "config": 0
+        },
+        "provenance": {
+          "split_file": "runs/autopilot/splits/donkey-1000-val100-test100-tb20g5c2-s42.json",
+          "split_hash": "c79822c4d87cb29df0443c4892b933ede81735201a5dae4279a2386e7aeddaa1",
+          "val_hash": "3740aef55c8a62891e2cf0f00077cf466318e8f77f48d066e374ce228ad882c7",
+          "data_hash": "73053b1f124396378fc344352ac7adf2e71038950d1bd8ac5824d1557887b26e",
+          "image_content_digest": "922ce3afc220c83080226c0a5102c595fbe0dbef339bb3cf04f49059e98f4cc8",
+          "code_hash": "6004f113be8ff25d033787717f80e2a10131b886e4fc4768d32def61a00f205d",
+          "experience_snapshot_sha256": "5be01703310cae1c377c9d8a34884d3af2b8ebd02373cd11f0f76bd2079b8249"
+        }
+      },
+      "reference": null,
+      "paired_diff": 0.0,
+      "treatment_minus_control": 0.0,
+      "improvement": -0.0,
+      "complete_pair": true,
+      "notes": []
+    },
+    {
+      "search_seed": 1,
+      "arm_order": [
+        "treatment",
+        "control"
+      ],
+      "control": {
+        "campaign_id": "exp-a-feedback-1k-s1-ctrl",
+        "arm": "control",
+        "strategy": "candidate_list",
+        "status": "completed",
+        "phase": "done",
+        "stop_reason": "所有阶段完成",
+        "recommended_is_baseline": true,
+        "recommended_trial_id": "baseline",
+        "recommended_params": {
+          "lr": 0.001,
+          "batch": 2,
+          "num_workers": 0
+        },
+        "confirm_seeds_expected": [
+          101,
+          102,
+          103
+        ],
+        "confirm_values": {
+          "101": 0.028298829104751348,
+          "102": 0.047793278321623806,
+          "103": 0.03384432186372578
+        },
+        "confirm_final_values": {
+          "101": 0.0681023572012782,
+          "102": 0.047793278321623806,
+          "103": 0.05737811470404267
+        },
+        "confirm_mean": 0.036645476430033644,
+        "confirm_std": 0.01004456259603002,
+        "confirm_final_mean": 0.057757916742314896,
+        "n_confirm_actual": 3,
+        "n_confirm_expected": 3,
+        "confirm_complete": true,
+        "baseline_confirm_values": {
+          "101": 0.028298829104751348,
+          "102": 0.047793278321623806,
+          "103": 0.03384432186372578
+        },
+        "baseline_confirm_mean": 0.036645476430033644,
+        "baseline_noise_std": 0.0029352328934652136,
+        "test_eval_mean": 0.038053004463203255,
+        "test_eval_values": {
+          "t001": 0.04808001309633255,
+          "t002": 0.04489056819584221,
+          "t009": 0.03274713558144868,
+          "t010": 0.032492122408002616,
+          "t011": 0.032055183034390214
+        },
+        "gpu_run_s": 129.469,
+        "queue_wait_s": 0.0093,
+        "eval_gpu_s": 9.5088,
+        "total_gpu_s": 138.9777,
+        "precheck_rejected": 0,
+        "precheck_rejected_gpu_s": 0.0,
+        "by_phase": {
+          "baseline": {
+            "trials_started": 2,
+            "trials_committed": 2,
+            "trials_done": 2,
+            "attempts": 2,
+            "run_s": 23.21860098838806,
+            "queue_wait_s": 0.0013279999984661117,
+            "precheck_rejected": 0,
+            "precheck_rejected_gpu_s": 0.0
+          },
+          "explore": {
+            "trials_started": 6,
+            "trials_committed": 6,
+            "trials_done": 6,
+            "attempts": 6,
+            "run_s": 70.06305932998657,
+            "queue_wait_s": 0.004226299999572802,
+            "precheck_rejected": 0,
+            "precheck_rejected_gpu_s": 0.0
+          },
+          "exploit": {
+            "trials_started": 0,
+            "trials_committed": 0,
+            "trials_done": 0,
+            "attempts": 0,
+            "run_s": 0,
+            "queue_wait_s": 0,
+            "precheck_rejected": 0,
+            "precheck_rejected_gpu_s": 0.0
+          },
+          "confirm": {
+            "trials_started": 3,
+            "trials_committed": 3,
+            "trials_done": 3,
+            "attempts": 3,
+            "run_s": 36.18731117248535,
+            "queue_wait_s": 0.003727800001797732,
+            "precheck_rejected": 0,
+            "precheck_rejected_gpu_s": 0.0
+          },
+          "reproduction": {
+            "trials_started": 0,
+            "trials_committed": 0,
+            "trials_done": 0,
+            "attempts": 0,
+            "run_s": 0,
+            "queue_wait_s": 0,
+            "precheck_rejected": 0,
+            "precheck_rejected_gpu_s": 0.0
+          }
+        },
+        "trials_total": 11,
+        "trials_started": 11,
+        "attempts_total": 11,
+        "valid_trials": 11,
+        "failed_trials": 0,
+        "invalid_trials": 0,
+        "early_stop_trials": 0,
+        "cancelled_trials": 0,
+        "skipped_trials": 0,
+        "rollbacks": 0,
+        "infra_retries": 0,
+        "human_interventions": 0,
+        "feedback_reorder_count": 0,
+        "feedback_decision_count": 0,
+        "feedback_rules_used": {},
+        "attempt_verdict_count": 11,
+        "failure_categories": {
+          "platform": 0,
+          "code": 0,
+          "training": 0,
+          "config": 0
+        },
+        "provenance": {
+          "split_file": "runs/autopilot/splits/donkey-1000-val100-test100-tb20g5c2-s42.json",
+          "split_hash": "c79822c4d87cb29df0443c4892b933ede81735201a5dae4279a2386e7aeddaa1",
+          "val_hash": "3740aef55c8a62891e2cf0f00077cf466318e8f77f48d066e374ce228ad882c7",
+          "data_hash": "73053b1f124396378fc344352ac7adf2e71038950d1bd8ac5824d1557887b26e",
+          "image_content_digest": "922ce3afc220c83080226c0a5102c595fbe0dbef339bb3cf04f49059e98f4cc8",
+          "code_hash": "6004f113be8ff25d033787717f80e2a10131b886e4fc4768d32def61a00f205d",
+          "experience_snapshot_sha256": "5be01703310cae1c377c9d8a34884d3af2b8ebd02373cd11f0f76bd2079b8249"
+        }
+      },
+      "treatment": {
+        "campaign_id": "exp-a-feedback-1k-s1-treat",
+        "arm": "treatment",
+        "strategy": "candidate_list",
+        "status": "completed",
+        "phase": "done",
+        "stop_reason": "所有阶段完成",
+        "recommended_is_baseline": true,
+        "recommended_trial_id": "baseline",
+        "recommended_params": {
+          "lr": 0.001,
+          "batch": 2,
+          "num_workers": 0
+        },
+        "confirm_seeds_expected": [
+          101,
+          102,
+          103
+        ],
+        "confirm_values": {
+          "101": 0.028298829104751348,
+          "102": 0.047793278321623806,
+          "103": 0.03384432186372578
+        },
+        "confirm_final_values": {
+          "101": 0.0681023572012782,
+          "102": 0.047793278321623806,
+          "103": 0.05737811470404267
+        },
+        "confirm_mean": 0.036645476430033644,
+        "confirm_std": 0.01004456259603002,
+        "confirm_final_mean": 0.057757916742314896,
+        "n_confirm_actual": 3,
+        "n_confirm_expected": 3,
+        "confirm_complete": true,
+        "baseline_confirm_values": {
+          "101": 0.028298829104751348,
+          "102": 0.047793278321623806,
+          "103": 0.03384432186372578
+        },
+        "baseline_confirm_mean": 0.036645476430033644,
+        "baseline_noise_std": 0.0029352328934652136,
+        "test_eval_mean": 0.038053004463203255,
+        "test_eval_values": {
+          "t001": 0.04808001309633255,
+          "t002": 0.04489056819584221,
+          "t009": 0.03274713558144868,
+          "t010": 0.032492122408002616,
+          "t011": 0.032055183034390214
+        },
+        "gpu_run_s": 146.7055,
+        "queue_wait_s": 0.0091,
+        "eval_gpu_s": 9.6695,
+        "total_gpu_s": 156.375,
+        "precheck_rejected": 0,
+        "precheck_rejected_gpu_s": 0.0,
+        "by_phase": {
+          "baseline": {
+            "trials_started": 2,
+            "trials_committed": 2,
+            "trials_done": 2,
+            "attempts": 2,
+            "run_s": 24.55670714378357,
+            "queue_wait_s": 0.0018367999982729089,
+            "precheck_rejected": 0,
+            "precheck_rejected_gpu_s": 0.0
+          },
+          "explore": {
+            "trials_started": 6,
+            "trials_committed": 6,
+            "trials_done": 6,
+            "attempts": 6,
+            "run_s": 85.3899917602539,
+            "queue_wait_s": 0.005297900002915412,
+            "precheck_rejected": 0,
+            "precheck_rejected_gpu_s": 0.0
+          },
+          "exploit": {
+            "trials_started": 0,
+            "trials_committed": 0,
+            "trials_done": 0,
+            "attempts": 0,
+            "run_s": 0,
+            "queue_wait_s": 0,
+            "precheck_rejected": 0,
+            "precheck_rejected_gpu_s": 0.0
+          },
+          "confirm": {
+            "trials_started": 3,
+            "trials_committed": 3,
+            "trials_done": 3,
+            "attempts": 3,
+            "run_s": 36.75877022743225,
+            "queue_wait_s": 0.0019349999965925235,
+            "precheck_rejected": 0,
+            "precheck_rejected_gpu_s": 0.0
+          },
+          "reproduction": {
+            "trials_started": 0,
+            "trials_committed": 0,
+            "trials_done": 0,
+            "attempts": 0,
+            "run_s": 0,
+            "queue_wait_s": 0,
+            "precheck_rejected": 0,
+            "precheck_rejected_gpu_s": 0.0
+          }
+        },
+        "trials_total": 11,
+        "trials_started": 11,
+        "attempts_total": 11,
+        "valid_trials": 11,
+        "failed_trials": 0,
+        "invalid_trials": 0,
+        "early_stop_trials": 0,
+        "cancelled_trials": 0,
+        "skipped_trials": 0,
+        "rollbacks": 0,
+        "infra_retries": 0,
+        "human_interventions": 0,
+        "feedback_reorder_count": 4,
+        "feedback_decision_count": 6,
+        "feedback_rules_used": {
+          "accuracy_neighborhood_feedback": 4
+        },
+        "attempt_verdict_count": 11,
+        "failure_categories": {
+          "platform": 0,
+          "code": 0,
+          "training": 0,
+          "config": 0
+        },
+        "provenance": {
+          "split_file": "runs/autopilot/splits/donkey-1000-val100-test100-tb20g5c2-s42.json",
+          "split_hash": "c79822c4d87cb29df0443c4892b933ede81735201a5dae4279a2386e7aeddaa1",
+          "val_hash": "3740aef55c8a62891e2cf0f00077cf466318e8f77f48d066e374ce228ad882c7",
+          "data_hash": "73053b1f124396378fc344352ac7adf2e71038950d1bd8ac5824d1557887b26e",
+          "image_content_digest": "922ce3afc220c83080226c0a5102c595fbe0dbef339bb3cf04f49059e98f4cc8",
+          "code_hash": "6004f113be8ff25d033787717f80e2a10131b886e4fc4768d32def61a00f205d",
+          "experience_snapshot_sha256": "5be01703310cae1c377c9d8a34884d3af2b8ebd02373cd11f0f76bd2079b8249"
+        }
+      },
+      "reference": null,
+      "paired_diff": 0.0,
+      "treatment_minus_control": 0.0,
+      "improvement": -0.0,
+      "complete_pair": true,
+      "notes": []
+    },
+    {
+      "search_seed": 2,
+      "arm_order": [
+        "control",
+        "treatment"
+      ],
+      "control": {
+        "campaign_id": "exp-a-feedback-1k-s2-ctrl",
+        "arm": "control",
+        "strategy": "candidate_list",
+        "status": "completed",
+        "phase": "done",
+        "stop_reason": "所有阶段完成",
+        "recommended_is_baseline": true,
+        "recommended_trial_id": "baseline",
+        "recommended_params": {
+          "lr": 0.001,
+          "batch": 2,
+          "num_workers": 0
+        },
+        "confirm_seeds_expected": [
+          101,
+          102,
+          103
+        ],
+        "confirm_values": {
+          "101": 0.028298829104751348,
+          "102": 0.047793278321623806,
+          "103": 0.03384432186372578
+        },
+        "confirm_final_values": {
+          "101": 0.0681023572012782,
+          "102": 0.047793278321623806,
+          "103": 0.05737811470404267
+        },
+        "confirm_mean": 0.036645476430033644,
+        "confirm_std": 0.01004456259603002,
+        "confirm_final_mean": 0.057757916742314896,
+        "n_confirm_actual": 3,
+        "n_confirm_expected": 3,
+        "confirm_complete": true,
+        "baseline_confirm_values": {
+          "101": 0.028298829104751348,
+          "102": 0.047793278321623806,
+          "103": 0.03384432186372578
+        },
+        "baseline_confirm_mean": 0.036645476430033644,
+        "baseline_noise_std": 0.0029352328934652136,
+        "test_eval_mean": 0.038053004463203255,
+        "test_eval_values": {
+          "t001": 0.04808001309633255,
+          "t002": 0.04489056819584221,
+          "t009": 0.03274713558144868,
+          "t010": 0.032492122408002616,
+          "t011": 0.032055183034390214
+        },
+        "gpu_run_s": 149.2572,
+        "queue_wait_s": 0.0093,
+        "eval_gpu_s": 10.4164,
+        "total_gpu_s": 159.6736,
+        "precheck_rejected": 0,
+        "precheck_rejected_gpu_s": 0.0,
+        "by_phase": {
+          "baseline": {
+            "trials_started": 2,
+            "trials_committed": 2,
+            "trials_done": 2,
+            "attempts": 2,
+            "run_s": 24.120159149169922,
+            "queue_wait_s": 0.002597400001832284,
+            "precheck_rejected": 0,
+            "precheck_rejected_gpu_s": 0.0
+          },
+          "explore": {
+            "trials_started": 6,
+            "trials_committed": 6,
+            "trials_done": 6,
+            "attempts": 6,
+            "run_s": 88.96466779708862,
+            "queue_wait_s": 0.0037665999989258125,
+            "precheck_rejected": 0,
+            "precheck_rejected_gpu_s": 0.0
+          },
+          "exploit": {
+            "trials_started": 0,
+            "trials_committed": 0,
+            "trials_done": 0,
+            "attempts": 0,
+            "run_s": 0,
+            "queue_wait_s": 0,
+            "precheck_rejected": 0,
+            "precheck_rejected_gpu_s": 0.0
+          },
+          "confirm": {
+            "trials_started": 3,
+            "trials_committed": 3,
+            "trials_done": 3,
+            "attempts": 3,
+            "run_s": 36.172367811203,
+            "queue_wait_s": 0.002919099999417085,
+            "precheck_rejected": 0,
+            "precheck_rejected_gpu_s": 0.0
+          },
+          "reproduction": {
+            "trials_started": 0,
+            "trials_committed": 0,
+            "trials_done": 0,
+            "attempts": 0,
+            "run_s": 0,
+            "queue_wait_s": 0,
+            "precheck_rejected": 0,
+            "precheck_rejected_gpu_s": 0.0
+          }
+        },
+        "trials_total": 11,
+        "trials_started": 11,
+        "attempts_total": 11,
+        "valid_trials": 11,
+        "failed_trials": 0,
+        "invalid_trials": 0,
+        "early_stop_trials": 0,
+        "cancelled_trials": 0,
+        "skipped_trials": 0,
+        "rollbacks": 0,
+        "infra_retries": 0,
+        "human_interventions": 0,
+        "feedback_reorder_count": 0,
+        "feedback_decision_count": 0,
+        "feedback_rules_used": {},
+        "attempt_verdict_count": 11,
+        "failure_categories": {
+          "platform": 0,
+          "code": 0,
+          "training": 0,
+          "config": 0
+        },
+        "provenance": {
+          "split_file": "runs/autopilot/splits/donkey-1000-val100-test100-tb20g5c2-s42.json",
+          "split_hash": "c79822c4d87cb29df0443c4892b933ede81735201a5dae4279a2386e7aeddaa1",
+          "val_hash": "3740aef55c8a62891e2cf0f00077cf466318e8f77f48d066e374ce228ad882c7",
+          "data_hash": "73053b1f124396378fc344352ac7adf2e71038950d1bd8ac5824d1557887b26e",
+          "image_content_digest": "922ce3afc220c83080226c0a5102c595fbe0dbef339bb3cf04f49059e98f4cc8",
+          "code_hash": "6004f113be8ff25d033787717f80e2a10131b886e4fc4768d32def61a00f205d",
+          "experience_snapshot_sha256": "5be01703310cae1c377c9d8a34884d3af2b8ebd02373cd11f0f76bd2079b8249"
+        }
+      },
+      "treatment": {
+        "campaign_id": "exp-a-feedback-1k-s2-treat",
+        "arm": "treatment",
+        "strategy": "candidate_list",
+        "status": "completed",
+        "phase": "done",
+        "stop_reason": "所有阶段完成",
+        "recommended_is_baseline": true,
+        "recommended_trial_id": "baseline",
+        "recommended_params": {
+          "lr": 0.001,
+          "batch": 2,
+          "num_workers": 0
+        },
+        "confirm_seeds_expected": [
+          101,
+          102,
+          103
+        ],
+        "confirm_values": {
+          "101": 0.028298829104751348,
+          "102": 0.047793278321623806,
+          "103": 0.03384432186372578
+        },
+        "confirm_final_values": {
+          "101": 0.0681023572012782,
+          "102": 0.047793278321623806,
+          "103": 0.05737811470404267
+        },
+        "confirm_mean": 0.036645476430033644,
+        "confirm_std": 0.01004456259603002,
+        "confirm_final_mean": 0.057757916742314896,
+        "n_confirm_actual": 3,
+        "n_confirm_expected": 3,
+        "confirm_complete": true,
+        "baseline_confirm_values": {
+          "101": 0.028298829104751348,
+          "102": 0.047793278321623806,
+          "103": 0.03384432186372578
+        },
+        "baseline_confirm_mean": 0.036645476430033644,
+        "baseline_noise_std": 0.0029352328934652136,
+        "test_eval_mean": 0.038053004463203255,
+        "test_eval_values": {
+          "t001": 0.04808001309633255,
+          "t002": 0.04489056819584221,
+          "t009": 0.03274713558144868,
+          "t010": 0.032492122408002616,
+          "t011": 0.032055183034390214
+        },
+        "gpu_run_s": 134.0989,
+        "queue_wait_s": 0.0098,
+        "eval_gpu_s": 9.6826,
+        "total_gpu_s": 143.7815,
+        "precheck_rejected": 0,
+        "precheck_rejected_gpu_s": 0.0,
+        "by_phase": {
+          "baseline": {
+            "trials_started": 2,
+            "trials_committed": 2,
+            "trials_done": 2,
+            "attempts": 2,
+            "run_s": 23.31107521057129,
+            "queue_wait_s": 0.0016749999995226972,
+            "precheck_rejected": 0,
+            "precheck_rejected_gpu_s": 0.0
+          },
+          "explore": {
+            "trials_started": 6,
+            "trials_committed": 6,
+            "trials_done": 6,
+            "attempts": 6,
+            "run_s": 75.1390266418457,
+            "queue_wait_s": 0.006027400006132666,
+            "precheck_rejected": 0,
+            "precheck_rejected_gpu_s": 0.0
+          },
+          "exploit": {
+            "trials_started": 0,
+            "trials_committed": 0,
+            "trials_done": 0,
+            "attempts": 0,
+            "run_s": 0,
+            "queue_wait_s": 0,
+            "precheck_rejected": 0,
+            "precheck_rejected_gpu_s": 0.0
+          },
+          "confirm": {
+            "trials_started": 3,
+            "trials_committed": 3,
+            "trials_done": 3,
+            "attempts": 3,
+            "run_s": 35.648826122283936,
+            "queue_wait_s": 0.0021453999943332747,
+            "precheck_rejected": 0,
+            "precheck_rejected_gpu_s": 0.0
+          },
+          "reproduction": {
+            "trials_started": 0,
+            "trials_committed": 0,
+            "trials_done": 0,
+            "attempts": 0,
+            "run_s": 0,
+            "queue_wait_s": 0,
+            "precheck_rejected": 0,
+            "precheck_rejected_gpu_s": 0.0
+          }
+        },
+        "trials_total": 11,
+        "trials_started": 11,
+        "attempts_total": 11,
+        "valid_trials": 11,
+        "failed_trials": 0,
+        "invalid_trials": 0,
+        "early_stop_trials": 0,
+        "cancelled_trials": 0,
+        "skipped_trials": 0,
+        "rollbacks": 0,
+        "infra_retries": 0,
+        "human_interventions": 0,
+        "feedback_reorder_count": 4,
+        "feedback_decision_count": 6,
+        "feedback_rules_used": {
+          "accuracy_neighborhood_feedback": 4
+        },
+        "attempt_verdict_count": 11,
+        "failure_categories": {
+          "platform": 0,
+          "code": 0,
+          "training": 0,
+          "config": 0
+        },
+        "provenance": {
+          "split_file": "runs/autopilot/splits/donkey-1000-val100-test100-tb20g5c2-s42.json",
+          "split_hash": "c79822c4d87cb29df0443c4892b933ede81735201a5dae4279a2386e7aeddaa1",
+          "val_hash": "3740aef55c8a62891e2cf0f00077cf466318e8f77f48d066e374ce228ad882c7",
+          "data_hash": "73053b1f124396378fc344352ac7adf2e71038950d1bd8ac5824d1557887b26e",
+          "image_content_digest": "922ce3afc220c83080226c0a5102c595fbe0dbef339bb3cf04f49059e98f4cc8",
+          "code_hash": "6004f113be8ff25d033787717f80e2a10131b886e4fc4768d32def61a00f205d",
+          "experience_snapshot_sha256": "5be01703310cae1c377c9d8a34884d3af2b8ebd02373cd11f0f76bd2079b8249"
+        }
+      },
+      "reference": null,
+      "paired_diff": 0.0,
+      "treatment_minus_control": 0.0,
+      "improvement": -0.0,
+      "complete_pair": true,
+      "notes": []
+    }
+  ],
+  "summary": {
+    "n_search_seeds_planned": 3,
+    "n_complete_pairs": 3,
+    "n_incomplete_pairs": 0,
+    "paired_diffs": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "diff_mean": 0.0,
+    "diff_std": 0.0,
+    "control_mean": 0.03643145822092063,
+    "control_std": 0.00037069041192864236,
+    "treatment_mean": 0.03643145822092063,
+    "treatment_std": 0.00037069041192864236,
+    "reference_mean": null,
+    "reference_std": null,
+    "baseline_noise_std": 0.0029352328934652136,
+    "within_baseline_noise": true,
+    "feedback_total_reorders": 13,
+    "feedback_changed_order": true,
+    "any_incomplete_confirmation": false,
+    "gpu_cost_summary": {
+      "control": {
+        "campaigns": 3,
+        "gpu_run_s": 465.1895,
+        "queue_wait_s": 0.0319,
+        "eval_gpu_s": 35.0218,
+        "total_gpu_s": 500.2112,
+        "precheck_rejected": 0,
+        "valid_trials": 36,
+        "failed_trials": 0,
+        "invalid_trials": 0,
+        "early_stop_trials": 0,
+        "rollbacks": 0,
+        "infra_retries": 0,
+        "human_interventions": 0
+      },
+      "treatment": {
+        "campaigns": 3,
+        "gpu_run_s": 464.9368,
+        "queue_wait_s": 0.029,
+        "eval_gpu_s": 34.5987,
+        "total_gpu_s": 499.5355,
+        "precheck_rejected": 0,
+        "valid_trials": 36,
+        "failed_trials": 0,
+        "invalid_trials": 0,
+        "early_stop_trials": 0,
+        "rollbacks": 0,
+        "infra_retries": 0,
+        "human_interventions": 0
+      },
+      "reference": null
+    },
+    "caveats": [
+      "配对差值均值（0）绝对值未超过预先登记的基线 seed 间标准差（0.0029352），差值落在基线噪声范围内，不宣称显著提升。"
+    ],
+    "conclusion": "在 3/3 个完整配对搜索 seed 上，实验组减对照组的确认 val_angle_mae 为 +0.00000 ± 0（两组持平（落在基线噪声 ±0.0029352 内））。 实验组共记录 13 次实际改序。"
+  },
+  "curves": {
+    "by_campaign": {
+      "exp-a-feedback-1k-s0-ctrl": [
+        {
+          "trial_id": "t001",
+          "phase": "baseline",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 11.9897,
+          "cumulative_gpu_s": 11.9897,
+          "objective": 0.02952634679386392,
+          "best_so_far": 0.02952634679386392
+        },
+        {
+          "trial_id": "t002",
+          "phase": "baseline",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 11.6862,
+          "cumulative_gpu_s": 23.6758,
+          "objective": 0.025375300627201794,
+          "best_so_far": 0.025375300627201794
+        },
+        {
+          "trial_id": "t003",
+          "phase": "explore",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 11.7698,
+          "cumulative_gpu_s": 35.4456,
+          "objective": 0.025422163903713227,
+          "best_so_far": 0.025375300627201794
+        },
+        {
+          "trial_id": "t004",
+          "phase": "explore",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 9.9504,
+          "cumulative_gpu_s": 45.396,
+          "objective": 0.037572529641911386,
+          "best_so_far": 0.025375300627201794
+        },
+        {
+          "trial_id": "t005",
+          "phase": "explore",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 19.8156,
+          "cumulative_gpu_s": 65.2116,
+          "objective": 0.1670659153908491,
+          "best_so_far": 0.025375300627201794
+        },
+        {
+          "trial_id": "t006",
+          "phase": "explore",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 9.4073,
+          "cumulative_gpu_s": 74.6189,
+          "objective": 0.07450156485661864,
+          "best_so_far": 0.025375300627201794
+        },
+        {
+          "trial_id": "t007",
+          "phase": "explore",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 19.5179,
+          "cumulative_gpu_s": 94.1368,
+          "objective": 0.11250501165632158,
+          "best_so_far": 0.025375300627201794
+        },
+        {
+          "trial_id": "t008",
+          "phase": "explore",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 18.599,
+          "cumulative_gpu_s": 112.7358,
+          "objective": 0.12060008420608938,
+          "best_so_far": 0.025375300627201794
+        }
+      ],
+      "exp-a-feedback-1k-s0-treat": [
+        {
+          "trial_id": "t001",
+          "phase": "baseline",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 12.5115,
+          "cumulative_gpu_s": 12.5115,
+          "objective": 0.02952634679386392,
+          "best_so_far": 0.02952634679386392
+        },
+        {
+          "trial_id": "t002",
+          "phase": "baseline",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 11.9132,
+          "cumulative_gpu_s": 24.4247,
+          "objective": 0.025375300627201794,
+          "best_so_far": 0.025375300627201794
+        },
+        {
+          "trial_id": "t003",
+          "phase": "explore",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 12.3302,
+          "cumulative_gpu_s": 36.7549,
+          "objective": 0.025422163903713227,
+          "best_so_far": 0.025375300627201794
+        },
+        {
+          "trial_id": "t004",
+          "phase": "explore",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 9.7605,
+          "cumulative_gpu_s": 46.5154,
+          "objective": 0.15369505196809768,
+          "best_so_far": 0.025375300627201794
+        },
+        {
+          "trial_id": "t005",
+          "phase": "explore",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 19.6508,
+          "cumulative_gpu_s": 66.1662,
+          "objective": 0.19043626339873299,
+          "best_so_far": 0.025375300627201794
+        },
+        {
+          "trial_id": "t006",
+          "phase": "explore",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 13.1785,
+          "cumulative_gpu_s": 79.3447,
+          "objective": 0.03331643838901073,
+          "best_so_far": 0.025375300627201794
+        },
+        {
+          "trial_id": "t007",
+          "phase": "explore",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 9.5629,
+          "cumulative_gpu_s": 88.9076,
+          "objective": 0.030163583487737924,
+          "best_so_far": 0.025375300627201794
+        },
+        {
+          "trial_id": "t008",
+          "phase": "explore",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 20.9323,
+          "cumulative_gpu_s": 109.8399,
+          "objective": 0.10068159025162458,
+          "best_so_far": 0.025375300627201794
+        }
+      ],
+      "exp-a-feedback-1k-s1-ctrl": [
+        {
+          "trial_id": "t001",
+          "phase": "baseline",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 11.9933,
+          "cumulative_gpu_s": 11.9933,
+          "objective": 0.02952634679386392,
+          "best_so_far": 0.02952634679386392
+        },
+        {
+          "trial_id": "t002",
+          "phase": "baseline",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 11.2253,
+          "cumulative_gpu_s": 23.2186,
+          "objective": 0.025375300627201794,
+          "best_so_far": 0.025375300627201794
+        },
+        {
+          "trial_id": "t003",
+          "phase": "explore",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 11.94,
+          "cumulative_gpu_s": 35.1586,
+          "objective": 0.04761369190644473,
+          "best_so_far": 0.025375300627201794
+        },
+        {
+          "trial_id": "t004",
+          "phase": "explore",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 9.7728,
+          "cumulative_gpu_s": 44.9314,
+          "objective": 0.04292281202971935,
+          "best_so_far": 0.025375300627201794
+        },
+        {
+          "trial_id": "t005",
+          "phase": "explore",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 9.474,
+          "cumulative_gpu_s": 54.4054,
+          "objective": 0.03965346476994455,
+          "best_so_far": 0.025375300627201794
+        },
+        {
+          "trial_id": "t006",
+          "phase": "explore",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 20.2037,
+          "cumulative_gpu_s": 74.6091,
+          "objective": 0.07096799157676287,
+          "best_so_far": 0.025375300627201794
+        },
+        {
+          "trial_id": "t007",
+          "phase": "explore",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 9.5018,
+          "cumulative_gpu_s": 84.1109,
+          "objective": 0.07213867176440544,
+          "best_so_far": 0.025375300627201794
+        },
+        {
+          "trial_id": "t008",
+          "phase": "explore",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 9.1707,
+          "cumulative_gpu_s": 93.2817,
+          "objective": 0.0772094964981079,
+          "best_so_far": 0.025375300627201794
+        }
+      ],
+      "exp-a-feedback-1k-s1-treat": [
+        {
+          "trial_id": "t001",
+          "phase": "baseline",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 12.6488,
+          "cumulative_gpu_s": 12.6488,
+          "objective": 0.02952634679386392,
+          "best_so_far": 0.02952634679386392
+        },
+        {
+          "trial_id": "t002",
+          "phase": "baseline",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 11.908,
+          "cumulative_gpu_s": 24.5567,
+          "objective": 0.025375300627201794,
+          "best_so_far": 0.025375300627201794
+        },
+        {
+          "trial_id": "t003",
+          "phase": "explore",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 12.407,
+          "cumulative_gpu_s": 36.9637,
+          "objective": 0.04761369190644473,
+          "best_so_far": 0.025375300627201794
+        },
+        {
+          "trial_id": "t004",
+          "phase": "explore",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 9.7985,
+          "cumulative_gpu_s": 46.7622,
+          "objective": 0.04292281202971935,
+          "best_so_far": 0.025375300627201794
+        },
+        {
+          "trial_id": "t005",
+          "phase": "explore",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 20.3129,
+          "cumulative_gpu_s": 67.0751,
+          "objective": 0.03465918496251106,
+          "best_so_far": 0.025375300627201794
+        },
+        {
+          "trial_id": "t006",
+          "phase": "explore",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 20.7016,
+          "cumulative_gpu_s": 87.7767,
+          "objective": 0.12060008420608938,
+          "best_so_far": 0.025375300627201794
+        },
+        {
+          "trial_id": "t007",
+          "phase": "explore",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 9.7215,
+          "cumulative_gpu_s": 97.4981,
+          "objective": 0.028230928778648377,
+          "best_so_far": 0.025375300627201794
+        },
+        {
+          "trial_id": "t008",
+          "phase": "explore",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 12.4486,
+          "cumulative_gpu_s": 109.9467,
+          "objective": 0.05467743348330259,
+          "best_so_far": 0.025375300627201794
+        }
+      ],
+      "exp-a-feedback-1k-s2-ctrl": [
+        {
+          "trial_id": "t001",
+          "phase": "baseline",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 11.86,
+          "cumulative_gpu_s": 11.86,
+          "objective": 0.02952634679386392,
+          "best_so_far": 0.02952634679386392
+        },
+        {
+          "trial_id": "t002",
+          "phase": "baseline",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 12.2602,
+          "cumulative_gpu_s": 24.1202,
+          "objective": 0.025375300627201794,
+          "best_so_far": 0.025375300627201794
+        },
+        {
+          "trial_id": "t003",
+          "phase": "explore",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 12.6603,
+          "cumulative_gpu_s": 36.7805,
+          "objective": 0.10061024611582979,
+          "best_so_far": 0.025375300627201794
+        },
+        {
+          "trial_id": "t004",
+          "phase": "explore",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 12.9039,
+          "cumulative_gpu_s": 49.6844,
+          "objective": 0.05738941212184727,
+          "best_so_far": 0.025375300627201794
+        },
+        {
+          "trial_id": "t005",
+          "phase": "explore",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 9.7107,
+          "cumulative_gpu_s": 59.3951,
+          "objective": 0.1495324409380555,
+          "best_so_far": 0.025375300627201794
+        },
+        {
+          "trial_id": "t006",
+          "phase": "explore",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 21.2032,
+          "cumulative_gpu_s": 80.5983,
+          "objective": 0.07096799157676287,
+          "best_so_far": 0.025375300627201794
+        },
+        {
+          "trial_id": "t007",
+          "phase": "explore",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 19.6793,
+          "cumulative_gpu_s": 100.2776,
+          "objective": 0.10402336537837982,
+          "best_so_far": 0.025375300627201794
+        },
+        {
+          "trial_id": "t008",
+          "phase": "explore",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 12.8073,
+          "cumulative_gpu_s": 113.0848,
+          "objective": 0.05467743348330259,
+          "best_so_far": 0.025375300627201794
+        }
+      ],
+      "exp-a-feedback-1k-s2-treat": [
+        {
+          "trial_id": "t001",
+          "phase": "baseline",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 11.7475,
+          "cumulative_gpu_s": 11.7475,
+          "objective": 0.02952634679386392,
+          "best_so_far": 0.02952634679386392
+        },
+        {
+          "trial_id": "t002",
+          "phase": "baseline",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 11.5635,
+          "cumulative_gpu_s": 23.3111,
+          "objective": 0.025375300627201794,
+          "best_so_far": 0.025375300627201794
+        },
+        {
+          "trial_id": "t003",
+          "phase": "explore",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 11.769,
+          "cumulative_gpu_s": 35.0801,
+          "objective": 0.10061024611582979,
+          "best_so_far": 0.025375300627201794
+        },
+        {
+          "trial_id": "t004",
+          "phase": "explore",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 12.2043,
+          "cumulative_gpu_s": 47.2844,
+          "objective": 0.05738941212184727,
+          "best_so_far": 0.025375300627201794
+        },
+        {
+          "trial_id": "t005",
+          "phase": "explore",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 19.1191,
+          "cumulative_gpu_s": 66.4035,
+          "objective": 0.06655594792333432,
+          "best_so_far": 0.025375300627201794
+        },
+        {
+          "trial_id": "t006",
+          "phase": "explore",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 9.7917,
+          "cumulative_gpu_s": 76.1952,
+          "objective": 0.06606364650535397,
+          "best_so_far": 0.025375300627201794
+        },
+        {
+          "trial_id": "t007",
+          "phase": "explore",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 12.7036,
+          "cumulative_gpu_s": 88.8987,
+          "objective": 0.0767303214687854,
+          "best_so_far": 0.025375300627201794
+        },
+        {
+          "trial_id": "t008",
+          "phase": "explore",
+          "status": "valid",
+          "valid": true,
+          "trial_gpu_s": 9.5514,
+          "cumulative_gpu_s": 98.4501,
+          "objective": 0.1651123899407685,
+          "best_so_far": 0.025375300627201794
+        }
+      ]
+    },
+    "by_arm": {
+      "control": [
+        {
+          "search_seed": 0,
+          "campaign_id": "exp-a-feedback-1k-s0-ctrl",
+          "points": [
+            {
+              "trial_id": "t001",
+              "phase": "baseline",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 11.9897,
+              "cumulative_gpu_s": 11.9897,
+              "objective": 0.02952634679386392,
+              "best_so_far": 0.02952634679386392
+            },
+            {
+              "trial_id": "t002",
+              "phase": "baseline",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 11.6862,
+              "cumulative_gpu_s": 23.6758,
+              "objective": 0.025375300627201794,
+              "best_so_far": 0.025375300627201794
+            },
+            {
+              "trial_id": "t003",
+              "phase": "explore",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 11.7698,
+              "cumulative_gpu_s": 35.4456,
+              "objective": 0.025422163903713227,
+              "best_so_far": 0.025375300627201794
+            },
+            {
+              "trial_id": "t004",
+              "phase": "explore",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 9.9504,
+              "cumulative_gpu_s": 45.396,
+              "objective": 0.037572529641911386,
+              "best_so_far": 0.025375300627201794
+            },
+            {
+              "trial_id": "t005",
+              "phase": "explore",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 19.8156,
+              "cumulative_gpu_s": 65.2116,
+              "objective": 0.1670659153908491,
+              "best_so_far": 0.025375300627201794
+            },
+            {
+              "trial_id": "t006",
+              "phase": "explore",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 9.4073,
+              "cumulative_gpu_s": 74.6189,
+              "objective": 0.07450156485661864,
+              "best_so_far": 0.025375300627201794
+            },
+            {
+              "trial_id": "t007",
+              "phase": "explore",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 19.5179,
+              "cumulative_gpu_s": 94.1368,
+              "objective": 0.11250501165632158,
+              "best_so_far": 0.025375300627201794
+            },
+            {
+              "trial_id": "t008",
+              "phase": "explore",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 18.599,
+              "cumulative_gpu_s": 112.7358,
+              "objective": 0.12060008420608938,
+              "best_so_far": 0.025375300627201794
+            }
+          ]
+        },
+        {
+          "search_seed": 1,
+          "campaign_id": "exp-a-feedback-1k-s1-ctrl",
+          "points": [
+            {
+              "trial_id": "t001",
+              "phase": "baseline",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 11.9933,
+              "cumulative_gpu_s": 11.9933,
+              "objective": 0.02952634679386392,
+              "best_so_far": 0.02952634679386392
+            },
+            {
+              "trial_id": "t002",
+              "phase": "baseline",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 11.2253,
+              "cumulative_gpu_s": 23.2186,
+              "objective": 0.025375300627201794,
+              "best_so_far": 0.025375300627201794
+            },
+            {
+              "trial_id": "t003",
+              "phase": "explore",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 11.94,
+              "cumulative_gpu_s": 35.1586,
+              "objective": 0.04761369190644473,
+              "best_so_far": 0.025375300627201794
+            },
+            {
+              "trial_id": "t004",
+              "phase": "explore",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 9.7728,
+              "cumulative_gpu_s": 44.9314,
+              "objective": 0.04292281202971935,
+              "best_so_far": 0.025375300627201794
+            },
+            {
+              "trial_id": "t005",
+              "phase": "explore",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 9.474,
+              "cumulative_gpu_s": 54.4054,
+              "objective": 0.03965346476994455,
+              "best_so_far": 0.025375300627201794
+            },
+            {
+              "trial_id": "t006",
+              "phase": "explore",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 20.2037,
+              "cumulative_gpu_s": 74.6091,
+              "objective": 0.07096799157676287,
+              "best_so_far": 0.025375300627201794
+            },
+            {
+              "trial_id": "t007",
+              "phase": "explore",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 9.5018,
+              "cumulative_gpu_s": 84.1109,
+              "objective": 0.07213867176440544,
+              "best_so_far": 0.025375300627201794
+            },
+            {
+              "trial_id": "t008",
+              "phase": "explore",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 9.1707,
+              "cumulative_gpu_s": 93.2817,
+              "objective": 0.0772094964981079,
+              "best_so_far": 0.025375300627201794
+            }
+          ]
+        },
+        {
+          "search_seed": 2,
+          "campaign_id": "exp-a-feedback-1k-s2-ctrl",
+          "points": [
+            {
+              "trial_id": "t001",
+              "phase": "baseline",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 11.86,
+              "cumulative_gpu_s": 11.86,
+              "objective": 0.02952634679386392,
+              "best_so_far": 0.02952634679386392
+            },
+            {
+              "trial_id": "t002",
+              "phase": "baseline",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 12.2602,
+              "cumulative_gpu_s": 24.1202,
+              "objective": 0.025375300627201794,
+              "best_so_far": 0.025375300627201794
+            },
+            {
+              "trial_id": "t003",
+              "phase": "explore",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 12.6603,
+              "cumulative_gpu_s": 36.7805,
+              "objective": 0.10061024611582979,
+              "best_so_far": 0.025375300627201794
+            },
+            {
+              "trial_id": "t004",
+              "phase": "explore",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 12.9039,
+              "cumulative_gpu_s": 49.6844,
+              "objective": 0.05738941212184727,
+              "best_so_far": 0.025375300627201794
+            },
+            {
+              "trial_id": "t005",
+              "phase": "explore",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 9.7107,
+              "cumulative_gpu_s": 59.3951,
+              "objective": 0.1495324409380555,
+              "best_so_far": 0.025375300627201794
+            },
+            {
+              "trial_id": "t006",
+              "phase": "explore",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 21.2032,
+              "cumulative_gpu_s": 80.5983,
+              "objective": 0.07096799157676287,
+              "best_so_far": 0.025375300627201794
+            },
+            {
+              "trial_id": "t007",
+              "phase": "explore",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 19.6793,
+              "cumulative_gpu_s": 100.2776,
+              "objective": 0.10402336537837982,
+              "best_so_far": 0.025375300627201794
+            },
+            {
+              "trial_id": "t008",
+              "phase": "explore",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 12.8073,
+              "cumulative_gpu_s": 113.0848,
+              "objective": 0.05467743348330259,
+              "best_so_far": 0.025375300627201794
+            }
+          ]
+        }
+      ],
+      "treatment": [
+        {
+          "search_seed": 0,
+          "campaign_id": "exp-a-feedback-1k-s0-treat",
+          "points": [
+            {
+              "trial_id": "t001",
+              "phase": "baseline",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 12.5115,
+              "cumulative_gpu_s": 12.5115,
+              "objective": 0.02952634679386392,
+              "best_so_far": 0.02952634679386392
+            },
+            {
+              "trial_id": "t002",
+              "phase": "baseline",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 11.9132,
+              "cumulative_gpu_s": 24.4247,
+              "objective": 0.025375300627201794,
+              "best_so_far": 0.025375300627201794
+            },
+            {
+              "trial_id": "t003",
+              "phase": "explore",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 12.3302,
+              "cumulative_gpu_s": 36.7549,
+              "objective": 0.025422163903713227,
+              "best_so_far": 0.025375300627201794
+            },
+            {
+              "trial_id": "t004",
+              "phase": "explore",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 9.7605,
+              "cumulative_gpu_s": 46.5154,
+              "objective": 0.15369505196809768,
+              "best_so_far": 0.025375300627201794
+            },
+            {
+              "trial_id": "t005",
+              "phase": "explore",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 19.6508,
+              "cumulative_gpu_s": 66.1662,
+              "objective": 0.19043626339873299,
+              "best_so_far": 0.025375300627201794
+            },
+            {
+              "trial_id": "t006",
+              "phase": "explore",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 13.1785,
+              "cumulative_gpu_s": 79.3447,
+              "objective": 0.03331643838901073,
+              "best_so_far": 0.025375300627201794
+            },
+            {
+              "trial_id": "t007",
+              "phase": "explore",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 9.5629,
+              "cumulative_gpu_s": 88.9076,
+              "objective": 0.030163583487737924,
+              "best_so_far": 0.025375300627201794
+            },
+            {
+              "trial_id": "t008",
+              "phase": "explore",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 20.9323,
+              "cumulative_gpu_s": 109.8399,
+              "objective": 0.10068159025162458,
+              "best_so_far": 0.025375300627201794
+            }
+          ]
+        },
+        {
+          "search_seed": 1,
+          "campaign_id": "exp-a-feedback-1k-s1-treat",
+          "points": [
+            {
+              "trial_id": "t001",
+              "phase": "baseline",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 12.6488,
+              "cumulative_gpu_s": 12.6488,
+              "objective": 0.02952634679386392,
+              "best_so_far": 0.02952634679386392
+            },
+            {
+              "trial_id": "t002",
+              "phase": "baseline",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 11.908,
+              "cumulative_gpu_s": 24.5567,
+              "objective": 0.025375300627201794,
+              "best_so_far": 0.025375300627201794
+            },
+            {
+              "trial_id": "t003",
+              "phase": "explore",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 12.407,
+              "cumulative_gpu_s": 36.9637,
+              "objective": 0.04761369190644473,
+              "best_so_far": 0.025375300627201794
+            },
+            {
+              "trial_id": "t004",
+              "phase": "explore",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 9.7985,
+              "cumulative_gpu_s": 46.7622,
+              "objective": 0.04292281202971935,
+              "best_so_far": 0.025375300627201794
+            },
+            {
+              "trial_id": "t005",
+              "phase": "explore",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 20.3129,
+              "cumulative_gpu_s": 67.0751,
+              "objective": 0.03465918496251106,
+              "best_so_far": 0.025375300627201794
+            },
+            {
+              "trial_id": "t006",
+              "phase": "explore",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 20.7016,
+              "cumulative_gpu_s": 87.7767,
+              "objective": 0.12060008420608938,
+              "best_so_far": 0.025375300627201794
+            },
+            {
+              "trial_id": "t007",
+              "phase": "explore",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 9.7215,
+              "cumulative_gpu_s": 97.4981,
+              "objective": 0.028230928778648377,
+              "best_so_far": 0.025375300627201794
+            },
+            {
+              "trial_id": "t008",
+              "phase": "explore",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 12.4486,
+              "cumulative_gpu_s": 109.9467,
+              "objective": 0.05467743348330259,
+              "best_so_far": 0.025375300627201794
+            }
+          ]
+        },
+        {
+          "search_seed": 2,
+          "campaign_id": "exp-a-feedback-1k-s2-treat",
+          "points": [
+            {
+              "trial_id": "t001",
+              "phase": "baseline",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 11.7475,
+              "cumulative_gpu_s": 11.7475,
+              "objective": 0.02952634679386392,
+              "best_so_far": 0.02952634679386392
+            },
+            {
+              "trial_id": "t002",
+              "phase": "baseline",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 11.5635,
+              "cumulative_gpu_s": 23.3111,
+              "objective": 0.025375300627201794,
+              "best_so_far": 0.025375300627201794
+            },
+            {
+              "trial_id": "t003",
+              "phase": "explore",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 11.769,
+              "cumulative_gpu_s": 35.0801,
+              "objective": 0.10061024611582979,
+              "best_so_far": 0.025375300627201794
+            },
+            {
+              "trial_id": "t004",
+              "phase": "explore",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 12.2043,
+              "cumulative_gpu_s": 47.2844,
+              "objective": 0.05738941212184727,
+              "best_so_far": 0.025375300627201794
+            },
+            {
+              "trial_id": "t005",
+              "phase": "explore",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 19.1191,
+              "cumulative_gpu_s": 66.4035,
+              "objective": 0.06655594792333432,
+              "best_so_far": 0.025375300627201794
+            },
+            {
+              "trial_id": "t006",
+              "phase": "explore",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 9.7917,
+              "cumulative_gpu_s": 76.1952,
+              "objective": 0.06606364650535397,
+              "best_so_far": 0.025375300627201794
+            },
+            {
+              "trial_id": "t007",
+              "phase": "explore",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 12.7036,
+              "cumulative_gpu_s": 88.8987,
+              "objective": 0.0767303214687854,
+              "best_so_far": 0.025375300627201794
+            },
+            {
+              "trial_id": "t008",
+              "phase": "explore",
+              "status": "valid",
+              "valid": true,
+              "trial_gpu_s": 9.5514,
+              "cumulative_gpu_s": 98.4501,
+              "objective": 0.1651123899407685,
+              "best_so_far": 0.025375300627201794
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "manifest": {
+    "group_id": "exp-a-feedback-1k",
+    "kind": "feedback_ablation",
+    "shared_budget": {
+      "baseline_trials": 2,
+      "search_trial_budget": 6,
+      "confirm_trial_budget": 6,
+      "confirm_candidate_trials": 3,
+      "confirm_baseline_extra_trials": 3,
+      "total_max_trials": 14,
+      "search_seconds_budget": 260.0,
+      "confirm_seconds_budget": 260.0,
+      "eval_seconds_budget": null,
+      "total_wall_time_s": 720.0,
+      "trial_timeout_s": 90.0
+    },
+    "seeds": {
+      "search_seeds": [
+        0,
+        1,
+        2
+      ],
+      "baseline_seeds": [
+        1,
+        2
+      ],
+      "screen_seed": 1,
+      "confirm_seeds": [
+        101,
+        102,
+        103
+      ]
+    },
+    "campaign_ids": [
+      "exp-a-feedback-1k-s0-ctrl",
+      "exp-a-feedback-1k-s0-treat",
+      "exp-a-feedback-1k-s1-ctrl",
+      "exp-a-feedback-1k-s1-treat",
+      "exp-a-feedback-1k-s2-ctrl",
+      "exp-a-feedback-1k-s2-treat"
+    ],
+    "pairs": [
+      {
+        "search_seed": 0,
+        "arm_order": [
+          "control",
+          "treatment"
+        ],
+        "control": "exp-a-feedback-1k-s0-ctrl",
+        "treatment": "exp-a-feedback-1k-s0-treat"
+      },
+      {
+        "search_seed": 1,
+        "arm_order": [
+          "treatment",
+          "control"
+        ],
+        "treatment": "exp-a-feedback-1k-s1-treat",
+        "control": "exp-a-feedback-1k-s1-ctrl"
+      },
+      {
+        "search_seed": 2,
+        "arm_order": [
+          "control",
+          "treatment"
+        ],
+        "control": "exp-a-feedback-1k-s2-ctrl",
+        "treatment": "exp-a-feedback-1k-s2-treat"
+      }
+    ],
+    "provenance_checks": {
+      "split_hash": {
+        "values": [
+          "c79822c4d87cb29df0443c4892b933ede81735201a5dae4279a2386e7aeddaa1"
+        ],
+        "present": 6,
+        "total": 6,
+        "consistent": true
+      },
+      "val_hash": {
+        "values": [
+          "3740aef55c8a62891e2cf0f00077cf466318e8f77f48d066e374ce228ad882c7"
+        ],
+        "present": 6,
+        "total": 6,
+        "consistent": true
+      },
+      "data_hash": {
+        "values": [
+          "73053b1f124396378fc344352ac7adf2e71038950d1bd8ac5824d1557887b26e"
+        ],
+        "present": 6,
+        "total": 6,
+        "consistent": true
+      },
+      "image_content_digest": {
+        "values": [
+          "922ce3afc220c83080226c0a5102c595fbe0dbef339bb3cf04f49059e98f4cc8"
+        ],
+        "present": 6,
+        "total": 6,
+        "consistent": true
+      },
+      "code_hash": {
+        "values": [
+          "6004f113be8ff25d033787717f80e2a10131b886e4fc4768d32def61a00f205d"
+        ],
+        "present": 6,
+        "total": 6,
+        "consistent": true
+      },
+      "experience_snapshot_sha256": {
+        "values": [
+          "5be01703310cae1c377c9d8a34884d3af2b8ebd02373cd11f0f76bd2079b8249"
+        ],
+        "present": 6,
+        "total": 6,
+        "consistent": true
+      },
+      "all_consistent": true
+    },
+    "file_hashes": {
+      "exp-a-feedback-1k-s0-ctrl/campaign.json": "57f16acba1aecfc3fd56a41fdb152d8c3db40c62a6784702bd35a31aa2892489",
+      "exp-a-feedback-1k-s0-ctrl/events.jsonl": "3a5a0ae75b433047bdf57ebb9c1b048266f779b114b5e6ed54d5fc5694f260dc",
+      "exp-a-feedback-1k-s0-ctrl/report/confirmation.json": "6c0c8036a19efdf049350534c4f83646ca1e02f491cc90204facbc64ff124d2f",
+      "exp-a-feedback-1k-s0-ctrl/report/report.md": "ac30b1d6a20978241d4e25b2247ce9285bd6bbc1c81185da9337f729eb6f736b",
+      "exp-a-feedback-1k-s0-ctrl/report/test-eval/evaluation.json": "304e4f16ffa3a62efba387d14738c080117c0ca19c9d05207cc4e7860fc97eb4",
+      "exp-a-feedback-1k-s0-treat/campaign.json": "cbf12de62f14f757873826244b01f612668585b6d9cd3aa26a099782391e6cb3",
+      "exp-a-feedback-1k-s0-treat/events.jsonl": "ecb1da29922812ebf27df7633142ab1b474c6fd2144e22033c314d2a43f0329d",
+      "exp-a-feedback-1k-s0-treat/report/confirmation.json": "6c0c8036a19efdf049350534c4f83646ca1e02f491cc90204facbc64ff124d2f",
+      "exp-a-feedback-1k-s0-treat/report/report.md": "01c2b10c61837d431fa39c8d8935aa4c8e4ad7112bcfe4512b4740f426b9ca5c",
+      "exp-a-feedback-1k-s0-treat/report/test-eval/evaluation.json": "90e0adcf98bc8dbc41cab7c06bf738bd8b12d5f5528a367e4e45fc0d5e40bbb2",
+      "exp-a-feedback-1k-s1-ctrl/campaign.json": "2d4c34aa7890db3d44ada8bf848276f8a9e44f8135df4d0dbe7cb6bdca7517aa",
+      "exp-a-feedback-1k-s1-ctrl/events.jsonl": "18ddc8b10e7a16cea46d7f9f457d1527bb004a5a9aa76fea407af32e513290cc",
+      "exp-a-feedback-1k-s1-ctrl/report/confirmation.json": "32a7b3ebf78784acd7aceb0eba533e2ebe98f36d9decee50110d38bc1abf474d",
+      "exp-a-feedback-1k-s1-ctrl/report/report.md": "b71680f0068dba4483f1738d28e47345a7a7ac0e77eac2988304c960d6aaf42a",
+      "exp-a-feedback-1k-s1-ctrl/report/test-eval/evaluation.json": "974496d97514519c56503c4522d391133bfe1560f15f83b08e2a615e22c536c1",
+      "exp-a-feedback-1k-s1-treat/campaign.json": "042a6a4851b078b1e8fd920bd729b4c0ad6ecdf7f98545b1c0849da43a27f000",
+      "exp-a-feedback-1k-s1-treat/events.jsonl": "9414f5fe29d9c8d862bffe38a5dac5577e67d727deb05eaddd84fe446b8522ac",
+      "exp-a-feedback-1k-s1-treat/report/confirmation.json": "32a7b3ebf78784acd7aceb0eba533e2ebe98f36d9decee50110d38bc1abf474d",
+      "exp-a-feedback-1k-s1-treat/report/report.md": "c5320f9adb3f3aa53bd1c7e953d09b2107cf7e3c871f3c07346207d84ce99e01",
+      "exp-a-feedback-1k-s1-treat/report/test-eval/evaluation.json": "f8b26badcc802f89785578acd6a4aeee57bdd33817ce92616ffea9385b8a91f3",
+      "exp-a-feedback-1k-s2-ctrl/campaign.json": "5c6e854eff659e0fdc5c2c7e037fa8c5b87e7ebc0577d40b6cedc363ac621dc9",
+      "exp-a-feedback-1k-s2-ctrl/events.jsonl": "436ec3c66726892d0b5500db0b1907cdaa10933dce470c1a36adaf34ad361539",
+      "exp-a-feedback-1k-s2-ctrl/report/confirmation.json": "32a7b3ebf78784acd7aceb0eba533e2ebe98f36d9decee50110d38bc1abf474d",
+      "exp-a-feedback-1k-s2-ctrl/report/report.md": "2353171a1f569fbb05eab6f283b0dd689f3cb19cafd27b3ea8c9468ae41d2ac1",
+      "exp-a-feedback-1k-s2-ctrl/report/test-eval/evaluation.json": "e4d1a7bf36fac9ca541213ecf834aa1e0410e8717e956ef5a61f5674cf6691ad",
+      "exp-a-feedback-1k-s2-treat/campaign.json": "30c6cd74e8fa2011d03de880bad9475e233fa82f5da71db58e58e5e37fb2f547",
+      "exp-a-feedback-1k-s2-treat/events.jsonl": "b63fce00a4acfe2f8d66fd4d064659a18283e4c274e03641a1b7ae6172fe94aa",
+      "exp-a-feedback-1k-s2-treat/report/confirmation.json": "32a7b3ebf78784acd7aceb0eba533e2ebe98f36d9decee50110d38bc1abf474d",
+      "exp-a-feedback-1k-s2-treat/report/report.md": "1e7765d942b4edce173de7de4720554d8dd6fd378f94e81808987142aa9c878c",
+      "exp-a-feedback-1k-s2-treat/report/test-eval/evaluation.json": "7a5e9eee99548a838c79c28bea0df8eaecad9e4d2be23cf71545fd9746fc1929",
+      "split:runs/autopilot/splits/donkey-1000-val100-test100-tb20g5c2-s42.json": "c79822c4d87cb29df0443c4892b933ede81735201a5dae4279a2386e7aeddaa1"
+    }
+  },
+  "calibration_reference": {
+    "schema_version": 1,
+    "campaign_id": "pilot-1k-20261125",
+    "generated_unix_s": 1795620298.1323712,
+    "split": {
+      "split_file": "runs/autopilot/splits/donkey-1000-val100-test100-tb20g5c2-s42.json",
+      "split_hash": "c79822c4d87cb29df0443c4892b933ede81735201a5dae4279a2386e7aeddaa1",
+      "val_hash": "3740aef55c8a62891e2cf0f00077cf466318e8f77f48d066e374ce228ad882c7",
+      "test_hash": "2937e6c69c8e14d7a7363f52fd24eee5aea2098535fb94f7fc7e926b5e4c6c65",
+      "train_count": 725,
+      "val_count": 100,
+      "test_count": 100,
+      "source_count": 1000,
+      "kind": "time_block",
+      "purged": 75,
+      "block_size": 20,
+      "contract": 2,
+      "data": "mycar/data",
+      "data_hash": "73053b1f124396378fc344352ac7adf2e71038950d1bd8ac5824d1557887b26e"
+    },
+    "image_content_digest": {
+      "algorithm": "sha256",
+      "digest": "922ce3afc220c83080226c0a5102c595fbe0dbef339bb3cf04f49059e98f4cc8",
+      "image_count": 1000,
+      "total_bytes": 5710489,
+      "missing_images": [],
+      "scope": "catalog",
+      "max_samples": 1000
+    },
+    "code": {
+      "repos": {
+        "root": {
+          "head": "1d83aba71debeeba3c6f942d1f1c7d33cb9b1ccb",
+          "dirty_hash": "745bbb624a0b3f03cb04a394a04cde6773b5e2cd65ea10eb4e2566ad858d4eff",
+          "dirty_files": [
+            "apps/autopilot/actions.py",
+            "apps/autopilot/agents/__init__.py",
+            "apps/autopilot/agents/base.py",
+            "apps/autopilot/agents/benchmark.py",
+            "apps/autopilot/agents/gpu_monitor.py",
+            "apps/autopilot/agents/operator_opt.py",
+            "apps/autopilot/agents/ps_training.py",
+            "apps/autopilot/agents/transfer.py",
+            "apps/autopilot/comparison.py",
+            "apps/autopilot/dsh/agent_tools.py",
+            "apps/autopilot/evidence.py",
+            "apps/autopilot/executor.py",
+            "apps/autopilot/memory.py",
+            "apps/autopilot/planner.py",
+            "apps/autopilot/pocketflow_demo.py",
+            "apps/autopilot/provenance.py",
+            "apps/autopilot/replay.py",
+            "apps/autopilot/reporter.py",
+            "apps/autopilot/rollback.py",
+            "apps/autopilot/scheduler.py",
+            "apps/autopilot/service.py",
+            "apps/autopilot/spec.py",
+            "apps/autopilot/state.py",
+            "apps/autopilot/strategies/__init__.py",
+            "apps/autopilot/strategies/candidate_list.py",
+            "apps/autopilot/strategies/random_search.py",
+            "apps/autopilot/strategies/rule_refine.py",
+            "apps/autopilot/strategies/tpe.py",
+            "apps/autopilot/verifier.py",
+            "apps/console/autopilot_api.py",
+            "scripts/run_autopilot_ablation.py",
+            "tests/system/test_autopilot_ablation.py",
+            "tests/system/test_autopilot_actions.py",
+            "tests/system/test_autopilot_api.py",
+            "tests/system/test_autopilot_evidence_replay.py",
+            "tests/system/test_autopilot_reflection_flow.py",
+            "tests/test_console_backend.py"
+          ]
+        },
+        "MyFlows": {
+          "head": "470a343ced0bd56d8ca274b3c63b42958d10880a",
+          "dirty_hash": null,
+          "dirty_files": []
+        }
+      },
+      "code_hash": "c075049b35dbbb5b393c577cf25b4c3a3b15b3eafd74c60599425fc06a09dd19"
+    },
+    "experience_snapshot": {
+      "source_path": "D:\\DL\\testmyflow\\runs\\autopilot\\knowledge.jsonl",
+      "snapshot_path": "D:\\DL\\testmyflow\\docs\\experiments\\semester_2026_fall\\autopilot\\pilot-1k-20261125\\initial_knowledge_snapshot.jsonl",
+      "sha256": "5be01703310cae1c377c9d8a34884d3af2b8ebd02373cd11f0f76bd2079b8249",
+      "fact_count": 4,
+      "created_unix_s": 1795620064.5588853,
+      "initial_sha256": "5be01703310cae1c377c9d8a34884d3af2b8ebd02373cd11f0f76bd2079b8249"
+    },
+    "measured_1k": {
+      "trials_started": 12,
+      "attempts": 12,
+      "gpu_run_s": 162.23512721061707,
+      "queue_wait_s": 0.008002799997484544,
+      "eval_gpu_s": 11.232744932174683,
+      "total_gpu_s": 173.46787214279175,
+      "trial_gpu_s_mean": 13.52,
+      "trial_gpu_s_median": 12.635,
+      "trial_gpu_s_max": 21.468,
+      "vram_peak_mb_max": 629.4
+    },
+    "recommended_shared_budget_1k": {
+      "trial_timeout_s": 64.4,
+      "max_gpu_memory_mb": 7600,
+      "online": {
+        "divergence_windows": 3,
+        "divergence_factor": 3.0,
+        "window_steps": 10,
+        "hang_timeout_s": 120.0,
+        "gpu_idle_pct": 35.0,
+        "explosion_factor": 100.0
+      },
+      "baseline_seeds": [
+        1,
+        2
+      ],
+      "confirm_seeds": [
+        101,
+        102,
+        103
+      ],
+      "search_trial_budget": 8,
+      "confirm_trial_budget": 6,
+      "search_seconds_budget": 162.2,
+      "confirm_seconds_budget": 129.8
+    },
+    "full_dataset_49_trial_manifest": {
+      "source_reference": "runs/autopilot/formal-full-002/campaign.json (13 trials, 11,659 s GPU)",
+      "baseline_trials": 3,
+      "search_trial_budget": 40,
+      "confirm_trial_budget": 6,
+      "total_max_trials": 49,
+      "estimated_per_trial_s": 896.8,
+      "estimated_per_arm_s": 43945.5,
+      "estimated_per_arm_hours": 12.21,
+      "recommended_search_seconds_budget": 44842.0,
+      "recommended_confirm_seconds_budget": 7534.0,
+      "recommended_trial_timeout_s": 2400.0
+    }
+  }
+}
