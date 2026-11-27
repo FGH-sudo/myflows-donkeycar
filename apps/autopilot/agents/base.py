@@ -36,6 +36,7 @@ class Proposal:
     kind: str = "accuracy"           # accuracy | throughput
     phase: str = "exploit"
     params: dict | None = None       # full trial parameters, filled by the Planner
+    repeat_index: int | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)

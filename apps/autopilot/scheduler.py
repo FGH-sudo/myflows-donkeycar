@@ -12,7 +12,6 @@ import math
 import statistics
 import time
 
-from .evidence import effective_params
 from .strategies.tpe import rejected_proposals
 
 PRIORITY = {"baseline": 0, "confirm": 1, "reproduction": 1, "exploit": 2, "explore": 3}
@@ -332,10 +331,9 @@ class Scheduler:
             if sid == source_id and ridx == repeat_index:
                 return None
 
-        params = effective_params(source_trial)
+        # Reproduce the original trajectory, including any later rollback and LR change.
+        params = dict(source_trial["params"])
         args = dict(source_trial.get("resolved_args") or {})
-        if "lr" in params:
-            args["lr"] = params["lr"]
         base_fp = str(source_trial.get("fingerprint") or "")
         repro_fp = reproduction_fingerprint(base_fp, source_id, repeat_index)
         if any(t.get("fingerprint") == repro_fp for t in existing):

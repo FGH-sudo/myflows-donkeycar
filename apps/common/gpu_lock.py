@@ -22,6 +22,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from .file_lock import try_lock_file
+
 ENV_PATH = "MYFLOWS_GPU_LOCK"
 EVENTS_FILE = "gpu_lock.jsonl"
 WINDOWS = os.name == "nt"
@@ -97,20 +99,7 @@ class GpuLock:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
     def _try_lock(self) -> bool:
-        handle = self._handle
-        handle.seek(0)
-        try:
-            if WINDOWS:
-                import msvcrt
-
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return True
-        except OSError:
-            return False
+        return try_lock_file(self._handle)
 
     def acquire(self, timeout_s: float | None = None) -> GpuLock:
         """Block until the lock is ours; ``TimeoutError`` after ``timeout_s`` (``None`` waits forever)."""

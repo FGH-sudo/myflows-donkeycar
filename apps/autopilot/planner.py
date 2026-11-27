@@ -29,7 +29,7 @@ from .strategies.rule_refine import RuleRefine
 from .strategies.tpe import rejected_proposals
 
 EXPLORE_BUDGET_SHARE = 0.7
-PHASES = ("baseline", "explore", "exploit", "confirm", "done")
+PHASES = ("baseline", "explore", "exploit", "confirm", "reproduction", "done")
 
 
 def proposal_key(phase: str, params: dict) -> str:
@@ -115,6 +115,9 @@ class Planner:
             if handler is None:
                 return []
             proposals = handler(ev, findings)
+            if phase == "reproduction" and proposals:
+                # The scheduler deduplicates by (source trial, repeat index) on disk.
+                return proposals
             if proposals or ev.state.get("phase") == phase:
                 return self._new(ev, proposals)
         return []
@@ -310,7 +313,30 @@ class Planner:
         if self._open(ev, "confirm"):
             return []
         done_note = "确认完成" if (plan["candidates"] or plan.get("recommended_is_baseline")) else plan.get("note")
-        self._phase(ev, "done", done_note)
+        repeats = (self.spec.get("experiment") or {}).get("reproduction_repeats", 0)
+        self._phase(ev, "reproduction" if repeats else "done", done_note)
+        return []
+
+    def _reproduction(self, ev, findings) -> list[Proposal]:
+        if self._open(ev, "reproduction"):
+            return []
+        from .reporter import confirmation, confirmation_trials
+
+        confirmed = confirmation(ev)
+        recommendation = confirmed["recommended"]
+        references = list(confirmation_trials(ev, recommendation, confirmed["seeds"]).values())
+        if recommendation["is_baseline"]:
+            references.extend(t for t in ev.valid("baseline") if ev.is_baseline(t))
+        else:
+            references.extend(t for t in ev.valid() if t["trial_id"] == recommendation["trial_id"])
+        source = next((t for t in references if not t.get("rollbacks")), references[0] if references else None)
+        rejected = ev.state.get("reproduction_rejections") or {}
+        if source:
+            repeats = self.spec["experiment"]["reproduction_repeats"]
+            for p in self.reproduction_proposals(ev, [source], repeats=repeats):
+                if reproduction_key(source["trial_id"], p.repeat_index) not in rejected:
+                    return [p]
+        self._phase(ev, "done", "复测阶段结束" if source else "推荐配置没有有效训练记录")
         return []
 
     def _done(self, ev, findings) -> list[Proposal]:
@@ -392,7 +418,7 @@ class Planner:
         }
         for trial in source_trials:
             tid = trial["trial_id"]
-            params = effective_params(trial)
+            params = dict(trial["params"])
             for repeat_index in range(1, int(repeats) + 1):
                 if (tid, repeat_index) in existing:
                     continue
@@ -404,6 +430,7 @@ class Planner:
                     agent="verifier",
                     base_trial=tid,
                     kind="reproduction",
+                    repeat_index=repeat_index,
                     rationale=f"同配置同 seed 复现核验 {tid}（第 {repeat_index} 次，{reproduction_key(tid, repeat_index)}）",
                     expected="与原 trial 指标在预定容差内一致",
                 ))

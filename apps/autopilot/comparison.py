@@ -9,14 +9,14 @@ from pathlib import Path
 
 from apps.train.common.outcome import FAILURE_CATEGORIES, categorized_failure
 
-from .evidence import Evidence, effective_params
+from .evidence import Evidence
 from .files import read_json, read_jsonl, write_json
 from .planner import confirm_seeds
 from .provenance import file_hash
-from .reporter import confirmation as compute_confirmation
+from .reporter import confirmation as compute_confirmation, confirmation_trials
 from .scheduler import budget_state
 
-COMPARISON_SCHEMA_VERSION = 1
+COMPARISON_SCHEMA_VERSION = 2
 
 
 def _fmt(value, digits: int = 5) -> str:
@@ -76,17 +76,13 @@ def _load_campaign_bundle(runs_root: Path, cid: str) -> dict:
     }
 
 
-def _last_epoch_mae(trial: dict) -> float | None:
-    metrics = (trial.get("result") or {}).get("metrics") or {}
-    val = metrics.get("val_angle_mae_final")
-    if isinstance(val, (int, float)) and math.isfinite(val):
-        return float(val)
-    epochs = (trial.get("result") or {}).get("epochs") or []
-    for row in reversed(epochs):
-        v = row.get("val_angle_mae")
-        if isinstance(v, (int, float)) and math.isfinite(v):
-            return float(v)
-    return None
+def _scores_by_seed(values: dict, seeds: list[int]) -> dict[int, float]:
+    scores = {}
+    for seed in seeds:
+        value = values.get(seed, values.get(str(seed)))
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+            scores[seed] = float(value)
+    return scores
 
 
 def _best_vs_gpu_curve(ev: Evidence, trials: list[dict]) -> list[dict]:
@@ -138,95 +134,36 @@ def _extract_recommended_confirm(ev: Evidence, conf: dict) -> dict:
     If the arm recommended the manual baseline (no candidate beat baseline mean in screening, or
     confirmation favored baseline), reuses the manual baseline's measured values on ``confirm_seeds``.
     """
-    seeds = [int(s) for s in (conf.get("seeds") or confirm_seeds(ev.spec))]
+    seeds = list(dict.fromkeys(int(s) for s in (conf.get("seeds") or confirm_seeds(ev.spec))))
     rec = conf.get("recommended") if isinstance(conf.get("recommended"), dict) else None
 
-    # Build lookup of confirm-seed final (last-epoch) MAE for verification.
-    baseline_final: dict[int, float] = {}
-    for t in ev.valid():
-        s = t.get("params", {}).get("seed")
-        if s in seeds and ev.is_baseline(t):
-            fm = _last_epoch_mae(t)
-            if fm is not None:
-                baseline_final.setdefault(int(s), fm)
+    if rec is None:
+        candidates = conf.get("candidates") or []
+        if candidates:
+            rec = min(candidates, key=lambda c: (
+                float("inf") if c.get("mean") is None else c["mean"] * (1 if ev.minimize else -1)
+            ))
+        else:
+            rec = {**(conf.get("baseline") or {}), "is_baseline": True, "trial_id": "baseline",
+                   "params": {k: ev.spec["baseline"][k] for k in ("lr", "batch", "num_workers")}}
 
-    if rec is not None:
-        raw_vals = rec.get("values") or {}
-        vals = {int(k): float(v) for k, v in raw_vals.items() if v is not None}
-        raw_finals = rec.get("final_values") or {}
-        finals = {int(k): float(v) for k, v in raw_finals.items() if v is not None}
-        mean, std = _mean_std(list(vals.values()))
-        fmean, _ = _mean_std(list(finals.values()))
-        return {
-            "recommended_is_baseline": bool(rec.get("is_baseline")),
-            "recommended_trial_id": rec.get("trial_id"),
-            "recommended_params": rec.get("params") or {},
-            "confirm_seeds_expected": seeds,
-            "confirm_values": vals,
-            "confirm_final_values": finals,
-            "confirm_mean": mean,
-            "confirm_std": std,
-            "confirm_final_mean": fmean,
-            "n_confirm_actual": len(vals),
-            "n_confirm_expected": len(seeds),
-            "confirm_complete": len(vals) == len(seeds) and len(seeds) > 0,
-        }
-
-    # Fallback when reading older confirmation.json without ``recommended`` field.
-    candidates = conf.get("candidates") or []
-    if candidates:
-        best_cand = min(
-            candidates,
-            key=lambda c: (
-                c.get("mean") if (c.get("mean") is not None and ev.minimize)
-                else (-c.get("mean") if c.get("mean") is not None else float("inf"))
-            ),
-        )
-        raw_vals = best_cand.get("values") or {}
-        vals = {int(k): float(v) for k, v in raw_vals.items() if v is not None}
-        finals: dict[int, float] = {}
-        for t in ev.trials:
-            if t.get("phase") == "confirm" and (t.get("origin") or {}).get("base_trial") == best_cand.get("trial_id"):
-                if (t.get("verdict") or {}).get("status") == "valid":
-                    fm = _last_epoch_mae(t)
-                    if fm is not None:
-                        finals[int(t["params"]["seed"])] = fm
-        mean, std = _mean_std(list(vals.values()))
-        fmean, _ = _mean_std(list(finals.values()))
-        return {
-            "recommended_is_baseline": False,
-            "recommended_trial_id": best_cand.get("trial_id"),
-            "recommended_params": best_cand.get("params") or {},
-            "confirm_seeds_expected": seeds,
-            "confirm_values": vals,
-            "confirm_final_values": finals,
-            "confirm_mean": mean,
-            "confirm_std": std,
-            "confirm_final_mean": fmean,
-            "n_confirm_actual": len(vals),
-            "n_confirm_expected": len(seeds),
-            "confirm_complete": len(vals) == len(seeds) and len(seeds) > 0,
-        }
-
-    # No candidate beat baseline -> manual baseline is recommended.
-    base_vals_raw = (conf.get("baseline") or {}).get("values") or {}
-    base_vals = {int(k): float(v) for k, v in base_vals_raw.items() if v is not None}
-    mean, std = _mean_std(list(base_vals.values()))
-    fmean, _ = _mean_std(list(baseline_final.values()))
-    base_spec = ev.spec["baseline"]
+    vals = _scores_by_seed(rec.get("values") or {}, seeds)
+    finals = _scores_by_seed(rec.get("final_values") or {}, seeds)
+    mean, std = _mean_std(list(vals.values()))
+    fmean, _ = _mean_std(list(finals.values()))
     return {
-        "recommended_is_baseline": True,
-        "recommended_trial_id": "baseline",
-        "recommended_params": {"lr": base_spec["lr"], "batch": base_spec["batch"], "num_workers": base_spec["num_workers"]},
+        "recommended_is_baseline": bool(rec.get("is_baseline")),
+        "recommended_trial_id": rec.get("trial_id"),
+        "recommended_params": rec.get("params") or {},
         "confirm_seeds_expected": seeds,
-        "confirm_values": base_vals,
-        "confirm_final_values": baseline_final,
+        "confirm_values": vals,
+        "confirm_final_values": finals,
         "confirm_mean": mean,
         "confirm_std": std,
         "confirm_final_mean": fmean,
-        "n_confirm_actual": len(base_vals),
+        "n_confirm_actual": len(vals),
         "n_confirm_expected": len(seeds),
-        "confirm_complete": len(base_vals) == len(seeds) and len(seeds) > 0,
+        "confirm_complete": len(vals) == len(seeds) and len(seeds) > 0,
     }
 
 
@@ -294,16 +231,28 @@ def _summarize_arm(bundle: dict, arm_label: str) -> tuple[dict, list[dict]]:
     else:
         img_digest_val = img_digest
 
-    base_conf_vals_raw = (conf.get("baseline") or {}).get("values") or {}
-    base_conf_vals = {int(k): float(v) for k, v in base_conf_vals_raw.items() if v is not None}
+    base_conf_vals = _scores_by_seed((conf.get("baseline") or {}).get("values") or {},
+                                     rec["confirm_seeds_expected"])
     base_conf_mean, _ = _mean_std(list(base_conf_vals.values()))
     noise_std = conf.get("noise_std")
     if noise_std is None and isinstance(state.get("noise"), dict):
         noise_std = state["noise"].get("std")
 
     test_eval = state.get("test_evaluation") or {}
-    test_group_key = "baseline" if rec["recommended_is_baseline"] else "best"
-    test_group = (test_eval.get("groups") or {}).get(test_group_key) or {}
+    # Older evaluations keyed results by trial ID under the screening winner or baseline.
+    # Resolve the locked configuration to its actual confirmation trials before reading scores.
+    recommendation_trials = confirmation_trials(
+        ev, {"is_baseline": rec["recommended_is_baseline"], "trial_id": rec["recommended_trial_id"],
+             "params": rec["recommended_params"]}, list(rec["confirm_values"]),
+    )
+    stored_test_scores = {tid: val for group in (test_eval.get("groups") or {}).values()
+                          for tid, val in (group.get("angle_mae") or {}).items()}
+    test_by_seed = _scores_by_seed(
+        {seed: stored_test_scores.get(trial["trial_id"]) for seed, trial in recommendation_trials.items()},
+        rec["confirm_seeds_expected"],
+    )
+    test_values = {recommendation_trials[seed]["trial_id"]: score for seed, score in test_by_seed.items()}
+    test_mean, _ = _mean_std(list(test_values.values()))
 
     summary = {
         "campaign_id": bundle["campaign_id"],
@@ -316,8 +265,10 @@ def _summarize_arm(bundle: dict, arm_label: str) -> tuple[dict, list[dict]]:
         "baseline_confirm_values": base_conf_vals,
         "baseline_confirm_mean": base_conf_mean,
         "baseline_noise_std": noise_std,
-        "test_eval_mean": test_group.get("mean"),
-        "test_eval_values": test_group.get("angle_mae") or {},
+        "test_eval_mean": test_mean,
+        "test_eval_values": test_values,
+        "test_eval_by_seed": test_by_seed,
+        "test_eval_recorded": bool(test_eval),
         "gpu_run_s": round(bs["gpu_run_s"], 4),
         "queue_wait_s": round(bs["queue_wait_s"], 4),
         "eval_gpu_s": round(bs["eval_gpu_s"], 4),
@@ -462,18 +413,29 @@ def compare_campaigns(runs_root: Path, manifest: dict, *, repo_root: Path | None
             if arm_s and arm_s["provenance"].get("split_file"):
                 split_files.add(arm_s["provenance"]["split_file"])
 
-        # Treatment minus control paired difference on confirm_mean.
-        c_mean = ctrl_summary["confirm_mean"]
-        t_mean = treat_summary["confirm_mean"]
-        paired_diff = (t_mean - c_mean) if (t_mean is not None and c_mean is not None) else None
+        c_values, t_values = ctrl_summary["confirm_values"], treat_summary["confirm_values"]
+        paired_seeds = sorted(c_values.keys() & t_values.keys())
+        c_expected = set(ctrl_summary["confirm_seeds_expected"])
+        t_expected = set(treat_summary["confirm_seeds_expected"])
+        complete_pair = bool(paired_seeds) and set(paired_seeds) == c_expected == t_expected
+        paired_diff = statistics.fmean(t_values[s] - c_values[s] for s in paired_seeds) if complete_pair else None
         improvement = None if paired_diff is None else (-paired_diff if minimize else paired_diff)
-        complete_pair = bool(ctrl_summary["confirm_complete"] and treat_summary["confirm_complete"] and paired_diff is not None)
+
+        c_test, t_test = ctrl_summary["test_eval_by_seed"], treat_summary["test_eval_by_seed"]
+        test_seeds = sorted(c_test.keys() & t_test.keys())
+        c_test_mean, _ = _mean_std([c_test[s] for s in test_seeds])
+        t_test_mean, _ = _mean_std([t_test[s] for s in test_seeds])
+        test_diff, _ = _mean_std([t_test[s] - c_test[s] for s in test_seeds])
 
         notes = []
         if not ctrl_summary["confirm_complete"]:
             notes.append(f"对照组确认不完整（{ctrl_summary['n_confirm_actual']}/{ctrl_summary['n_confirm_expected']}）")
         if not treat_summary["confirm_complete"]:
             notes.append(f"实验组确认不完整（{treat_summary['n_confirm_actual']}/{treat_summary['n_confirm_expected']}）")
+        if c_expected != t_expected:
+            notes.append("两组计划的确认 seed 不同")
+        if not paired_seeds:
+            notes.append("两组没有共同完成的确认 seed")
         if kind == "feedback_ablation" and treat_summary["feedback_reorder_count"] == 0:
             notes.append("本 seed 实验组反馈未触发任何改序")
 
@@ -487,18 +449,26 @@ def compare_campaigns(runs_root: Path, manifest: dict, *, repo_root: Path | None
             "treatment_minus_control": paired_diff,
             "improvement": improvement,
             "complete_pair": complete_pair,
+            "confirm_pair_seeds": paired_seeds,
+            "n_confirm_pairs": len(paired_seeds),
+            "n_confirm_pairs_expected": len(c_expected | t_expected),
+            "test_evaluation": {
+                "seeds": test_seeds,
+                "n_pairs": len(test_seeds),
+                "n_expected": len(c_expected | t_expected),
+                "control_mean": c_test_mean,
+                "treatment_mean": t_test_mean,
+                "treatment_minus_control": test_diff,
+            },
             "notes": notes,
         })
 
     complete_pairs = [p for p in pair_results if p["complete_pair"]]
-    usable_diffs = [p["paired_diff"] for p in complete_pairs if p["paired_diff"] is not None]
-    if not usable_diffs:
-        # Still compute partial diffs if available, while flagging incompleteness clearly.
-        usable_diffs = [p["paired_diff"] for p in pair_results if p["paired_diff"] is not None]
+    usable_diffs = [p["paired_diff"] for p in complete_pairs]
 
     diff_mean, diff_std = _mean_std(usable_diffs)
-    ctrl_mean, ctrl_std = _mean_std([p["control"]["confirm_mean"] for p in pair_results if p["control"]["confirm_mean"] is not None])
-    treat_mean, treat_std = _mean_std([p["treatment"]["confirm_mean"] for p in pair_results if p["treatment"]["confirm_mean"] is not None])
+    ctrl_mean, ctrl_std = _mean_std([p["control"]["confirm_mean"] for p in complete_pairs])
+    treat_mean, treat_std = _mean_std([p["treatment"]["confirm_mean"] for p in complete_pairs])
     ref_mean, ref_std = _mean_std([r["confirm_mean"] for r in reference_arms if r["confirm_mean"] is not None])
 
     noise_stds = [a["baseline_noise_std"] for a in all_arm_summaries if a.get("baseline_noise_std") is not None]
@@ -516,21 +486,17 @@ def compare_campaigns(runs_root: Path, manifest: dict, *, repo_root: Path | None
     # Provenance consistency checks across all campaigns in the group.
     prov_keys = ("split_hash", "val_hash", "data_hash", "image_content_digest", "code_hash", "experience_snapshot_sha256")
     prov_checks: dict = {}
-    all_consistent = True
     for pkey in prov_keys:
         vals = sorted({a["provenance"].get(pkey) for a in all_arm_summaries if a["provenance"].get(pkey) is not None})
         present_count = sum(1 for a in all_arm_summaries if a["provenance"].get(pkey) is not None)
-        consistent = len(vals) <= 1 and (present_count == 0 or present_count == len(all_arm_summaries))
-        if pkey in ("split_hash", "val_hash", "data_hash", "code_hash") and not consistent:
-            all_consistent = False
-        if pkey == "image_content_digest" and present_count > 0 and not consistent:
-            all_consistent = False
+        consistent = len(vals) == 1 and present_count == len(all_arm_summaries)
         prov_checks[pkey] = {
             "values": vals,
             "present": present_count,
             "total": len(all_arm_summaries),
             "consistent": consistent,
         }
+    all_consistent = all(check["consistent"] for check in prov_checks.values())
     prov_checks["all_consistent"] = all_consistent
 
     caveats: list[str] = []
@@ -550,7 +516,9 @@ def compare_campaigns(runs_root: Path, manifest: dict, *, repo_root: Path | None
         )
     if not all_consistent:
         mismatched = [k for k in prov_keys if not prov_checks[k]["consistent"]]
-        caveats.append(f"跨组一致性核验发现不一致项：{', '.join(mismatched)}，请复核数据与代码版本。")
+        caveats.append(f"跨组一致性核验发现不一致项：{', '.join(mismatched)}。")
+    if not prov_checks["experience_snapshot_sha256"]["consistent"]:
+        caveats.append("初始经验快照不同或有缺失，运行条件可能改变，无法把组间差异单独归因于实验因素。")
     if prov_checks["image_content_digest"]["present"] == 0:
         caveats.append("部分或全部 campaign 未记录图像内容摘要（image_content_digest），仅核验了 data_hash。")
 
@@ -592,6 +560,8 @@ def compare_campaigns(runs_root: Path, manifest: dict, *, repo_root: Path | None
             "n_search_seeds_planned": len(pair_results),
             "n_complete_pairs": len(complete_pairs),
             "n_incomplete_pairs": len(pair_results) - len(complete_pairs),
+            "n_test_pairs": sum(p["test_evaluation"]["n_pairs"] for p in pair_results),
+            "n_test_pairs_expected": sum(p["test_evaluation"]["n_expected"] for p in pair_results),
             "paired_diffs": usable_diffs,
             "diff_mean": diff_mean,
             "diff_std": diff_std,
@@ -714,13 +684,14 @@ def render_comparison_markdown(
     lines += [
         "## 1. 逐搜索 Seed 配对确认结果",
         "",
-        f"| 搜索 seed | 执行顺序 | 对照组均值 ({metric}) | 实验组均值 ({metric}) | 实验组减对照组 | 对照组末轮 MAE | 实验组末轮 MAE | 确认完整度 | 实际改序 |",
+        f"| 搜索 seed | 执行顺序 | 对照组均值 ({metric}) | 实验组均值 ({metric}) | 实验组减对照组 | 对照组末轮 MAE | 实验组末轮 MAE | 确认数 C/T · 共同配对 | 实际改序 |",
         "| ---: | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: |",
     ]
     for p in result["pairs"]:
         c, t = p["control"], p["treatment"]
         diff_str = f"{p['paired_diff']:+.5f}" if p["paired_diff"] is not None else "—"
-        comp = f"C:{c['n_confirm_actual']}/{c['n_confirm_expected']} · T:{t['n_confirm_actual']}/{t['n_confirm_expected']}"
+        comp = (f"C:{c['n_confirm_actual']}/{c['n_confirm_expected']} · T:{t['n_confirm_actual']}/{t['n_confirm_expected']}"
+                f" · {p['n_confirm_pairs']}/{p['n_confirm_pairs_expected']}")
         lines.append(
             f"| {p['search_seed']} | {' → '.join(p['arm_order'])} | {_fmt(c['confirm_mean'])} | "
             f"{_fmt(t['confirm_mean'])} | {diff_str} | {_fmt(c['confirm_final_mean'])} | "
@@ -741,7 +712,7 @@ def render_comparison_markdown(
 
     # Independent test set summary (evaluated only after each arm locks its recommended config)
     has_test = any(
-        (p.get(k) or {}).get("test_eval_mean") is not None
+        (p.get(k) or {}).get("test_eval_recorded")
         for p in result["pairs"]
         for k in ("control", "treatment", "reference")
     )
@@ -749,14 +720,19 @@ def render_comparison_markdown(
         lines += [
             "### 锁定推荐配置后的独立测试集汇总（仅作最终复核，不参与选模）",
             "",
-            "| 搜索 seed | 对照组测试 MAE 均值 | 实验组测试 MAE 均值 | 实验组减对照组（测试集） |",
-            "| ---: | ---: | ---: | ---: |",
+            "均值与差值使用两组均有测试结果的确认 seed。",
+            "",
+            "| 搜索 seed | 已测配对 / 计划确认 seed | 对照组测试 MAE 均值 | 实验组测试 MAE 均值 | 实验组减对照组（测试集） |",
+            "| ---: | ---: | ---: | ---: | ---: |",
         ]
         for p in result["pairs"]:
-            cm = p["control"].get("test_eval_mean")
-            tm = p["treatment"].get("test_eval_mean")
-            tdiff = f"{(tm - cm):+.5f}" if (cm is not None and tm is not None) else "—"
-            lines.append(f"| {p['search_seed']} | {_fmt(cm)} | {_fmt(tm)} | {tdiff} |")
+            test = p["test_evaluation"]
+            diff = test["treatment_minus_control"]
+            tdiff = f"{diff:+.5f}" if diff is not None else "—"
+            lines.append(
+                f"| {p['search_seed']} | {test['n_pairs']}/{test['n_expected']} | {_fmt(test['control_mean'])} | "
+                f"{_fmt(test['treatment_mean'])} | {tdiff} |"
+            )
         lines.append("")
 
     # Per-arm detailed breakdown

@@ -13,7 +13,7 @@ from __future__ import annotations
 import argparse
 import socket
 import sys
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -77,20 +77,21 @@ def create_app(*, repo_root: Path = REPO_ROOT, console_root: Path | None = None,
 
     @asynccontextmanager
     async def lifespan(_app):
-        if start_background:
-            live.start()
-            jobs.start()
-            autopilot.start()
+        with ExitStack() as cleanup:
+            cleanup.callback(sampler.close)
+            cleanup.callback(live.stop)
+            cleanup.callback(jobs.shutdown)
+            cleanup.callback(autopilot.shutdown)
             if dsh_host is not None:
-                dsh_host.start(console_url=f"http://127.0.0.1:{_app.state.port}" if getattr(_app.state, "port", None)
-                               else None)
-        yield
-        if dsh_host is not None:
-            dsh_host.shutdown()
-        autopilot.shutdown()
-        jobs.shutdown()
-        live.stop()
-        sampler.close()
+                cleanup.callback(dsh_host.shutdown)
+            if start_background:
+                live.start()
+                jobs.start()
+                autopilot.start()
+                if dsh_host is not None:
+                    dsh_host.start(console_url=f"http://127.0.0.1:{_app.state.port}" if getattr(_app.state, "port", None)
+                                   else None)
+            yield
 
     app = FastAPI(title="MyFlows 训练控制台", lifespan=lifespan)
 

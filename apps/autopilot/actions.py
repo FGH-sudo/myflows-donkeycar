@@ -33,17 +33,17 @@ from .state import (
     BUDGET_QUOTA_KEYS,
     IRREVERSIBLE_CATEGORIES,
     bind_dispatch_job,
-    build_impact_preview,
     build_linked_campaign_spec,
     check_cleanup_authorization,
     classify_irreversible_request,
     create_irreversible_pending,
-    drop_states,
     inspect_training_state,
     list_all_trial_states,
     lookup_dispatch,
     make_dispatch_id,
+    normalize_deletion_targets,
     record_dispatch_intent,
+    remove_deletion_targets,
 )
 from .verifier import replay_online_findings
 
@@ -2072,6 +2072,7 @@ def request_guarded_cleanup(
     Unauthorized deletions never execute silently: they create a ``pending_confirmation`` item
     with full ``impact_preview`` in ``state['pending']``.
     """
+    targets = normalize_deletion_targets(store, targets, kind=target_kind)
     auth = check_cleanup_authorization(spec, target_kind=target_kind, targets=targets, keep_trial_ids=keep_trial_ids)
     executed_count = 0
     if auth["authorized_targets"] and execute_fn is not None:
@@ -2084,7 +2085,6 @@ def request_guarded_cleanup(
             category="delete_or_overwrite",
             operation=f"cleanup_{target_kind}",
             payload={"target_kind": target_kind, "targets": auth["unauthorized_targets"]},
-            impact_preview=auth["impact_preview"],
             source=source,
         )
 
@@ -2111,17 +2111,14 @@ def request_irreversible_change(
     targets: list[dict[str, Any]] | None = None,
     source: str = "console",
     new_campaign_id: str | None = None,
+    repo_root: Path | None = None,
 ) -> dict[str, Any]:
     """Classify an irreversible request and register a pending confirmation item with impact preview."""
     doc = store.load()
     effective_payload = dict(payload or {})
-    if targets is not None and "targets" not in effective_payload:
-        effective_payload["targets"] = list(targets)
     if new_campaign_id:
         effective_payload["new_campaign_id"] = new_campaign_id
-    classification = classify_irreversible_request(operation, effective_payload, campaign_doc=doc)
-    if classification is None and category in IRREVERSIBLE_CATEGORIES:
-        classification = classify_irreversible_request(category, effective_payload, campaign_doc=doc)
+    classification = classify_irreversible_request(category or operation, effective_payload, campaign_doc=doc)
     if classification is None:
         return {
             "status": "not_irreversible",
@@ -2129,26 +2126,20 @@ def request_irreversible_change(
             "pending": None,
             "impact_preview": None,
         }
-    preview = build_impact_preview(
-        classification["category"],
-        campaign_doc=doc,
-        payload=effective_payload,
-        targets=effective_payload.get("targets") or effective_payload.get("delete_targets") or [],
-        operation=operation,
-    )
     pending_item = create_irreversible_pending(
         store,
         category=classification["category"],
         operation=operation,
         payload=effective_payload,
-        impact_preview=preview,
+        targets=targets,
+        repo_root=repo_root,
         source=source,
     )
     return {
         "status": "pending_confirmation",
         "classification": classification,
         "pending": pending_item,
-        "impact_preview": preview,
+        "impact_preview": pending_item["impact_preview"],
     }
 
 
@@ -2166,8 +2157,6 @@ def execute_confirmed_irreversible(
     - ``expand_quota_or_gpu``: applies the confirmed budget update on the campaign spec.
     - ``delete_or_overwrite``: executes deletion ONLY for the explicitly confirmed target paths.
     """
-    import shutil
-
     category = pending_item.get("category")
     if category not in IRREVERSIBLE_CATEGORIES:
         raise ValueError(f"未知不可逆操作类别：{category}")
@@ -2234,22 +2223,17 @@ def execute_confirmed_irreversible(
         return {"executed": True, "category": category, "applied_budget": budget_patch}
 
     if category == "delete_or_overwrite":
-        targets = payload.get("targets") or payload.get("delete_targets") or []
-        removed: list[str] = []
-        target_kind = payload.get("target_kind")
-        if target_kind == "trial_states" and payload.get("trial"):
-            drop_states(payload["trial"])
-        for item in targets:
-            raw_path = item.get("path") if isinstance(item, dict) else item
-            if not raw_path:
-                continue
-            p = Path(raw_path)
-            if p.is_dir():
-                shutil.rmtree(p, ignore_errors=True)
-                removed.append(str(p))
-            elif p.is_file():
-                p.unlink(missing_ok=True)
-                removed.append(str(p))
+        targets = pending_item.get("approved_deletion_paths")
+        if targets is None:
+            preview = pending_item.get("impact_preview") or {}
+            targets = preview.get("affected_files", preview.get("targets", preview.get("affected_paths", [])))
+        kind = payload.get("target_kind")
+        if kind is None and pending_item.get("operation") in ("delete_data", "overwrite_data"):
+            kind = "data"
+        normalized = normalize_deletion_targets(
+            store, targets, kind=kind, repo_root=service.repo_root if service is not None else None, frozen=True,
+        )
+        removed = remove_deletion_targets(normalized)
         return {"executed": True, "category": category, "removed": removed, "count": len(removed)}
 
     # Non-started campaign objective/split patch

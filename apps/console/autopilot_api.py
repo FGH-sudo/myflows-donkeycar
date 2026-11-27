@@ -7,8 +7,6 @@ requires the token generated at console start (see apps/console/autopilot_agent_
 from __future__ import annotations
 
 import asyncio
-import threading
-import time
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +21,6 @@ from apps.autopilot.agents import build_specialists
 from apps.autopilot.files import read_json, write_json
 from apps.autopilot.memory import valid_campaign_id
 from apps.autopilot.planner import confirm_seeds
-from apps.autopilot.service import ACTIVE as ACTIVE_CAMPAIGN_STATUSES
 from apps.autopilot.service import AutoPilotService, CampaignError
 from apps.autopilot.spec import (
     MODES,
@@ -300,64 +297,6 @@ def _validate_manifest_campaigns(service: AutoPilotService, manifest: dict) -> N
                 raise HTTPException(404, f"campaign 不存在：{cid}")
 
 
-def _start_paired_sequence(service: AutoPilotService, group_id: str, ordered_cids: list[str]) -> tuple[list[str], list[str]]:
-    """Start the first campaign immediately and advance remaining arms serially in rotated order.
-
-    Waiting for each campaign to leave ``ACTIVE`` before starting the next prevents concurrent driver
-    threads from interleaving trials across arms or accumulating cross-campaign queue-wait time.
-    """
-    if not ordered_cids:
-        return [], []
-    first = ordered_cids[0]
-    _call(service.start_campaign, first, source="console:paired")
-    queued = list(ordered_cids[1:])
-    if not queued:
-        return [first], []
-
-    closing = getattr(service, "_closing", None)
-    poll_s = min(max(float(getattr(service, "poll_s", 0.5)), 0.05), 0.5)
-
-    def _runner() -> None:
-        prev_cid = first
-        for next_cid in queued:
-            while True:
-                if closing is not None and closing.is_set():
-                    return
-                try:
-                    prev = service.get_campaign(prev_cid)
-                except CampaignError:
-                    return
-                status = prev.get("status")
-                if status not in ACTIVE_CAMPAIGN_STATUSES:
-                    if status == "paused":
-                        # Respect user pause on the current arm before advancing.
-                        if closing is not None:
-                            if closing.wait(poll_s):
-                                return
-                        else:
-                            time.sleep(poll_s)
-                        continue
-                    break
-                if closing is not None:
-                    if closing.wait(poll_s):
-                        return
-                else:
-                    time.sleep(poll_s)
-            if closing is not None and closing.is_set():
-                return
-            try:
-                nxt = service.get_campaign(next_cid)
-                if nxt.get("status") == "draft":
-                    service.start_campaign(next_cid, source="console:paired")
-            except CampaignError:
-                return
-            prev_cid = next_cid
-
-    thread = threading.Thread(target=_runner, name=f"autopilot-paired-{group_id}", daemon=True)
-    thread.start()
-    return [first], queued
-
-
 def build_autopilot_router(service: AutoPilotService, *, dsh_host=None) -> APIRouter:
     router = APIRouter(prefix="/api/autopilot", default_response_class=SafeJSONResponse)
 
@@ -470,7 +409,7 @@ def build_autopilot_router(service: AutoPilotService, *, dsh_host=None) -> APIRo
         started_ids: list[str] = []
         queued_ids: list[str] = []
         if auto_start and ordered_cids:
-            started_ids, queued_ids = _start_paired_sequence(service, group_id, ordered_cids)
+            started_ids, queued_ids = _call(service.start_paired_sequence, group_id, ordered_cids)
 
         return {
             "group_id": group_id,
@@ -693,7 +632,7 @@ def build_autopilot_router(service: AutoPilotService, *, dsh_host=None) -> APIRo
             raise HTTPException(404, f"配对实验组不存在：{group_id}")
         comp_dir = _comparison_dir(service, group_id)
         cached = None if refresh else comparison_mod.load_comparison(comp_dir)
-        if cached is not None:
+        if cached is not None and cached.get("schema_version") == comparison_mod.COMPARISON_SCHEMA_VERSION:
             result = cached
         else:
             manifest = entry["manifest"]

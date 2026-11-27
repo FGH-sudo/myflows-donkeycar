@@ -26,6 +26,8 @@ from pathlib import Path
 
 import psutil
 
+from apps.common.file_lock import try_lock_file
+
 ACTIVE = ("pending", "running", "stopping")
 FINISHED = ("succeeded", "failed", "cancelled")
 NEW_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
@@ -89,7 +91,14 @@ class JobManager:
         self._lock = threading.RLock()
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._loop, name="console-jobs", daemon=True)
-        self._recover()
+        self._owner = (self.root / ".scheduler.lock").open("a+b")
+        try:
+            if not try_lock_file(self._owner):
+                raise RuntimeError(f"作业队列已由另一调度器占用：{self.root.resolve()}")
+            self._recover()
+        except BaseException:
+            self._owner.close()
+            raise
 
     # ---- persistence ------------------------------------------------------------
     def _job_path(self, job_id: str) -> Path:
@@ -136,19 +145,25 @@ class JobManager:
 
     # ---- public API ---------------------------------------------------------------
     def start(self) -> JobManager:
-        if not self._thread.is_alive():
-            self._thread.start()
+        with self._lock:
+            if self._stop.is_set():
+                raise RuntimeError("作业调度器已关闭")
+            if not self._thread.is_alive():
+                self._thread.start()
         return self
 
     def shutdown(self) -> None:
         """Stop the scheduler thread; running jobs keep running and are re-attached on restart."""
         self._stop.set()
         if self._thread.is_alive():
-            self._thread.join(timeout=5)
+            self._thread.join()
         with self._lock:
-            for recorder in self._recorders.values():
-                recorder.stop()
-            self._recorders.clear()
+            try:
+                for recorder in self._recorders.values():
+                    recorder.stop()
+            finally:
+                self._recorders.clear()
+                self._owner.close()
 
     def list(self) -> list[dict]:
         with self._lock:
@@ -172,15 +187,17 @@ class JobManager:
             "run_dir": str(run_dir), "log_path": str(self.root / f"{job_id}.log"),
             "config": config, **extra,
         }
-        if config is not None and job_type == "distributed":
-            config_path = self.root / f"{job_id}.config.json"
-            _write_json(config_path, config)
-            job["config_path"] = str(config_path)
-            job["command"] = [c.replace("{config_path}", str(config_path)) for c in job["command"]]
         with self._lock:
+            if self._stop.is_set():
+                raise RuntimeError("作业调度器已关闭")
+            if config is not None and job_type == "distributed":
+                config_path = self.root / f"{job_id}.config.json"
+                _write_json(config_path, config)
+                job["config_path"] = str(config_path)
+                job["command"] = [c.replace("{config_path}", str(config_path)) for c in job["command"]]
             self._jobs[job_id] = job
             self._save(job)
-        self._tick()
+            self._tick()
         return dict(job)
 
     def stop(self, job_id: str) -> dict:
@@ -188,6 +205,10 @@ class JobManager:
             job = self._jobs.get(job_id)
             if job is None:
                 raise KeyError(job_id)
+            if job["status"] in FINISHED:
+                return dict(job)
+            if self._stop.is_set():
+                raise RuntimeError("作业调度器已关闭")
             if job["status"] == "pending":
                 job.update(status="cancelled", stop_requested=True, finished_unix_s=time.time(), error="启动前已取消")
                 self._save(job)

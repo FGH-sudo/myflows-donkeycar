@@ -1,6 +1,6 @@
 {
-  "schema_version": 1,
-  "generated_unix_s": 1795623262.1738472,
+  "schema_version": 2,
+  "generated_unix_s": 1795691822.9111216,
   "group_id": "exp-a-feedback-1k",
   "kind": "feedback_ablation",
   "title": "实验 A：逐轮反馈消融（1,000 帧固定时间块划分 · RTX 4060 实测）",
@@ -56,13 +56,18 @@
         },
         "baseline_confirm_mean": 0.036645476430033644,
         "baseline_noise_std": 0.0029352328934652136,
-        "test_eval_mean": 0.0415413206705125,
+        "test_eval_mean": 0.0414792198416156,
         "test_eval_values": {
-          "t003": 0.0417276231572032,
           "t009": 0.038827499963808805,
           "t010": 0.051163384271785614,
           "t011": 0.0344467752892524
         },
+        "test_eval_by_seed": {
+          "101": 0.038827499963808805,
+          "102": 0.051163384271785614,
+          "103": 0.0344467752892524
+        },
+        "test_eval_recorded": true,
         "gpu_run_s": 186.4633,
         "queue_wait_s": 0.0133,
         "eval_gpu_s": 15.0966,
@@ -195,13 +200,18 @@
         },
         "baseline_confirm_mean": 0.036645476430033644,
         "baseline_noise_std": 0.0029352328934652136,
-        "test_eval_mean": 0.0415413206705125,
+        "test_eval_mean": 0.0414792198416156,
         "test_eval_values": {
-          "t003": 0.0417276231572032,
           "t009": 0.038827499963808805,
           "t010": 0.051163384271785614,
           "t011": 0.0344467752892524
         },
+        "test_eval_by_seed": {
+          "101": 0.038827499963808805,
+          "102": 0.051163384271785614,
+          "103": 0.0344467752892524
+        },
+        "test_eval_recorded": true,
         "gpu_run_s": 184.1324,
         "queue_wait_s": 0.0101,
         "eval_gpu_s": 15.2466,
@@ -299,6 +309,25 @@
       "treatment_minus_control": 0.0,
       "improvement": -0.0,
       "complete_pair": true,
+      "confirm_pair_seeds": [
+        101,
+        102,
+        103
+      ],
+      "n_confirm_pairs": 3,
+      "n_confirm_pairs_expected": 3,
+      "test_evaluation": {
+        "seeds": [
+          101,
+          102,
+          103
+        ],
+        "n_pairs": 3,
+        "n_expected": 3,
+        "control_mean": 0.0414792198416156,
+        "treatment_mean": 0.0414792198416156,
+        "treatment_minus_control": 0.0
+      },
       "notes": []
     },
     {
@@ -349,14 +378,18 @@
         },
         "baseline_confirm_mean": 0.036645476430033644,
         "baseline_noise_std": 0.0029352328934652136,
-        "test_eval_mean": 0.038053004463203255,
+        "test_eval_mean": 0.0324314803412805,
         "test_eval_values": {
-          "t001": 0.04808001309633255,
-          "t002": 0.04489056819584221,
           "t009": 0.03274713558144868,
           "t010": 0.032492122408002616,
           "t011": 0.032055183034390214
         },
+        "test_eval_by_seed": {
+          "101": 0.03274713558144868,
+          "102": 0.032492122408002616,
+          "103": 0.032055183034390214
+        },
+        "test_eval_recorded": true,
         "gpu_run_s": 129.469,
         "queue_wait_s": 0.0093,
         "eval_gpu_s": 9.5088,
@@ -489,14 +522,18 @@
         },
         "baseline_confirm_mean": 0.036645476430033644,
         "baseline_noise_std": 0.0029352328934652136,
-        "test_eval_mean": 0.038053004463203255,
+        "test_eval_mean": 0.0324314803412805,
         "test_eval_values": {
-          "t001": 0.04808001309633255,
-          "t002": 0.04489056819584221,
           "t009": 0.03274713558144868,
           "t010": 0.032492122408002616,
           "t011": 0.032055183034390214
         },
+        "test_eval_by_seed": {
+          "101": 0.03274713558144868,
+          "102": 0.032492122408002616,
+          "103": 0.032055183034390214
+        },
+        "test_eval_recorded": true,
         "gpu_run_s": 146.7055,
         "queue_wait_s": 0.0091,
         "eval_gpu_s": 9.6695,
@@ -594,6 +631,25 @@
       "treatment_minus_control": 0.0,
       "improvement": -0.0,
       "complete_pair": true,
+      "confirm_pair_seeds": [
+        101,
+        102,
+        103
+      ],
+      "n_confirm_pairs": 3,
+      "n_confirm_pairs_expected": 3,
+      "test_evaluation": {
+        "seeds": [
+          101,
+          102,
+          103
+        ],
+        "n_pairs": 3,
+        "n_expected": 3,
+        "control_mean": 0.0324314803412805,
+        "treatment_mean": 0.0324314803412805,
+        "treatment_minus_control": 0.0
+      },
       "notes": []
     },
     {
@@ -644,14 +700,18 @@
         },
         "baseline_confirm_mean": 0.036645476430033644,
         "baseline_noise_std": 0.0029352328934652136,
-        "test_eval_mean": 0.038053004463203255,
+        "test_eval_mean": 0.0324314803412805,
         "test_eval_values": {
-          "t001": 0.04808001309633255,
-          "t002": 0.04489056819584221,
           "t009": 0.03274713558144868,
           "t010": 0.032492122408002616,
           "t011": 0.032055183034390214
         },
+        "test_eval_by_seed": {
+          "101": 0.03274713558144868,
+          "102": 0.032492122408002616,
+          "103": 0.032055183034390214
+        },
+        "test_eval_recorded": true,
         "gpu_run_s": 149.2572,
         "queue_wait_s": 0.0093,
         "eval_gpu_s": 10.4164,
@@ -784,14 +844,18 @@
         },
         "baseline_confirm_mean": 0.036645476430033644,
         "baseline_noise_std": 0.0029352328934652136,
-        "test_eval_mean": 0.038053004463203255,
+        "test_eval_mean": 0.0324314803412805,
         "test_eval_values": {
-          "t001": 0.04808001309633255,
-          "t002": 0.04489056819584221,
           "t009": 0.03274713558144868,
           "t010": 0.032492122408002616,
           "t011": 0.032055183034390214
         },
+        "test_eval_by_seed": {
+          "101": 0.03274713558144868,
+          "102": 0.032492122408002616,
+          "103": 0.032055183034390214
+        },
+        "test_eval_recorded": true,
         "gpu_run_s": 134.0989,
         "queue_wait_s": 0.0098,
         "eval_gpu_s": 9.6826,
@@ -889,6 +953,25 @@
       "treatment_minus_control": 0.0,
       "improvement": -0.0,
       "complete_pair": true,
+      "confirm_pair_seeds": [
+        101,
+        102,
+        103
+      ],
+      "n_confirm_pairs": 3,
+      "n_confirm_pairs_expected": 3,
+      "test_evaluation": {
+        "seeds": [
+          101,
+          102,
+          103
+        ],
+        "n_pairs": 3,
+        "n_expected": 3,
+        "control_mean": 0.0324314803412805,
+        "treatment_mean": 0.0324314803412805,
+        "treatment_minus_control": 0.0
+      },
       "notes": []
     }
   ],
@@ -896,6 +979,8 @@
     "n_search_seeds_planned": 3,
     "n_complete_pairs": 3,
     "n_incomplete_pairs": 0,
+    "n_test_pairs": 9,
+    "n_test_pairs_expected": 9,
     "paired_diffs": [
       0.0,
       0.0,

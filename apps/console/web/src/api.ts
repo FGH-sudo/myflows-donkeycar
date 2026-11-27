@@ -980,6 +980,8 @@ export interface ComparisonPair {
   treatment_minus_control: number | null
   improvement: number | null
   complete_pair: boolean
+  n_confirm_pairs?: number
+  n_confirm_pairs_expected?: number
   notes?: string[]
 }
 

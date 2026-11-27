@@ -135,38 +135,46 @@ def leaderboard(ev) -> list[dict]:
     return rows
 
 
+def confirmation_trials(ev, recommendation: dict, seeds: list[int]) -> dict[int, dict]:
+    """Find one eligible trial per seed for the specified, locked configuration."""
+    by_seed = {}
+    for trial in ev.valid():
+        params = effective_params(trial)
+        seed = params.pop("seed", None)
+        if seed not in seeds or params != recommendation["params"]:
+            continue
+        if recommendation.get("is_baseline"):
+            if trial.get("phase") not in ("baseline", "confirm"):
+                continue
+        elif (trial.get("phase") != "confirm"
+              or (trial.get("origin") or {}).get("base_trial") != recommendation["trial_id"]):
+            continue
+        by_seed.setdefault(seed, trial)
+    return by_seed
+
+
 def confirmation(ev) -> dict:
     """Confirmation statistics: candidate vs baseline on the confirmation seeds (paired by seed)."""
     plan = ev.state.get("confirm_plan") or {}
     seeds = plan.get("seeds") or confirm_seeds(ev.spec)
     noise = ev.state.get("noise") or {}
-    baseline_by_seed = {}
-    baseline_final_by_seed = {}
-    for t in ev.valid():
-        seed = t["params"].get("seed")
-        if seed in seeds and ev.is_baseline(t):
-            baseline_by_seed.setdefault(seed, ev.objective(t))
-            fm = _last_epoch_mae(t)
-            if fm is not None:
-                baseline_final_by_seed.setdefault(seed, fm)
+    base_cfg = ev.spec["baseline"]
+    baseline = {"is_baseline": True, "trial_id": "baseline",
+                "params": {k: base_cfg[k] for k in ("lr", "batch", "num_workers")}}
+    base_trials = confirmation_trials(ev, baseline, seeds)
+    baseline_by_seed = {seed: ev.objective(t) for seed, t in base_trials.items()}
+    baseline_final_by_seed = {seed: mae for seed, t in base_trials.items()
+                              if (mae := _last_epoch_mae(t)) is not None}
     out = {"seeds": seeds, "noise_std": noise.get("std"), "baseline": {}, "candidates": [], "note": plan.get("note")}
     out["baseline"]["values"] = baseline_by_seed
     out["baseline"]["final_values"] = baseline_final_by_seed
     out["baseline"]["mean"], out["baseline"]["std"] = _mean_std(list(baseline_by_seed.values()))
     out["baseline"]["final_mean"], _ = _mean_std(list(baseline_final_by_seed.values()))
     for item in plan.get("candidates") or []:
-        values = {}
-        final_values = {}
-        for t in ev.trials:
-            if t.get("phase") == "confirm" and (t.get("origin") or {}).get("base_trial") == item["trial_id"]:
-                actual = effective_params(t)
-                verdict = t.get("verdict") or {}
-                eligible = verdict["ranking_eligible"] if "ranking_eligible" in verdict else (verdict.get("status") == "valid")
-                if eligible and all(actual.get(k) == v for k, v in item["params"].items()):
-                    values[t["params"]["seed"]] = ev.objective(t)
-                    fm = _last_epoch_mae(t)
-                    if fm is not None:
-                        final_values[t["params"]["seed"]] = fm
+        candidate_trials = confirmation_trials(ev, item, seeds)
+        values = {seed: ev.objective(t) for seed, t in candidate_trials.items()}
+        final_values = {seed: mae for seed, t in candidate_trials.items()
+                        if (mae := _last_epoch_mae(t)) is not None}
         diffs = [values[s] - baseline_by_seed[s] for s in seeds if s in values and s in baseline_by_seed]
         mean, std = _mean_std(list(values.values()))
         final_mean, _ = _mean_std(list(final_values.values()))
@@ -206,11 +214,8 @@ def confirmation(ev) -> dict:
             "complete": bool(len(best_cand["values"]) == len(seeds) and len(seeds) > 0),
         }
     else:
-        base_cfg = ev.spec["baseline"]
         out["recommended"] = {
-            "is_baseline": True,
-            "trial_id": "baseline",
-            "params": {"lr": base_cfg["lr"], "batch": base_cfg["batch"], "num_workers": base_cfg["num_workers"]},
+            **baseline,
             "values": baseline_by_seed,
             "final_values": baseline_final_by_seed,
             "mean": out["baseline"]["mean"],
@@ -608,7 +613,7 @@ def write(ev, store, *, llm_events: list[dict] | None = None, specialists_status
                   f"测试集（{split.get('test_count')} 条，{split.get('kind', 'random')} 划分）不参与排名与确认，"
                   "只在 campaign 结束时用各 trial 的最佳模型评估一次。", "",
                   "| 配置 | 参数 | trial | 测试集 angle MAE | 均值 |", "|---|---|---|---|---|"]
-        labels = {"baseline": "人工基线", "best": "最好的候选"}
+        labels = {"baseline": "人工基线", "best": "筛选最好的候选", "recommended": "锁定推荐配置补测"}
         for group, item in test["groups"].items():
             values = "、".join(f"{tid} {_fmt(v)}" for tid, v in item["angle_mae"].items()) or "—"
             lines.append(f"| {labels.get(group, group)} | {_params_text(item.get('params') or {})} | "

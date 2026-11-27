@@ -1,6 +1,6 @@
 {
-  "schema_version": 1,
-  "generated_unix_s": 1795623262.8577278,
+  "schema_version": 2,
+  "generated_unix_s": 1795691824.7415838,
   "group_id": "exp-b-search-1k",
   "kind": "search_ablation",
   "title": "实验 B：TPE vs 随机搜索（1,000 帧固定时间块划分 · RTX 4060 实测）",
@@ -56,13 +56,18 @@
         },
         "baseline_confirm_mean": 0.036645476430033644,
         "baseline_noise_std": 0.0029352328934652136,
-        "test_eval_mean": 0.0443440567899961,
+        "test_eval_mean": 0.04774595906026661,
         "test_eval_values": {
-          "t006": 0.034138349979184565,
           "t009": 0.03586467693559826,
           "t010": 0.04953879659995437,
           "t011": 0.05783440364524722
         },
+        "test_eval_by_seed": {
+          "101": 0.03586467693559826,
+          "102": 0.04953879659995437,
+          "103": 0.05783440364524722
+        },
+        "test_eval_recorded": true,
         "gpu_run_s": 186.3478,
         "queue_wait_s": 0.0096,
         "eval_gpu_s": 14.4792,
@@ -195,14 +200,18 @@
         },
         "baseline_confirm_mean": 0.036645476430033644,
         "baseline_noise_std": 0.0029352328934652136,
-        "test_eval_mean": 0.038053004463203255,
+        "test_eval_mean": 0.0324314803412805,
         "test_eval_values": {
-          "t001": 0.04808001309633255,
-          "t002": 0.04489056819584221,
           "t009": 0.03274713558144868,
           "t010": 0.032492122408002616,
           "t011": 0.032055183034390214
         },
+        "test_eval_by_seed": {
+          "101": 0.03274713558144868,
+          "102": 0.032492122408002616,
+          "103": 0.032055183034390214
+        },
+        "test_eval_recorded": true,
         "gpu_run_s": 146.3111,
         "queue_wait_s": 0.0077,
         "eval_gpu_s": 10.142,
@@ -294,10 +303,29 @@
         }
       },
       "reference": null,
-      "paired_diff": -0.000224948491280276,
-      "treatment_minus_control": -0.000224948491280276,
-      "improvement": 0.000224948491280276,
+      "paired_diff": -0.0002249484912802783,
+      "treatment_minus_control": -0.0002249484912802783,
+      "improvement": 0.0002249484912802783,
       "complete_pair": true,
+      "confirm_pair_seeds": [
+        101,
+        102,
+        103
+      ],
+      "n_confirm_pairs": 3,
+      "n_confirm_pairs_expected": 3,
+      "test_evaluation": {
+        "seeds": [
+          101,
+          102,
+          103
+        ],
+        "n_pairs": 3,
+        "n_expected": 3,
+        "control_mean": 0.04774595906026661,
+        "treatment_mean": 0.0324314803412805,
+        "treatment_minus_control": -0.015314478718986113
+      },
       "notes": []
     },
     {
@@ -348,13 +376,18 @@
         },
         "baseline_confirm_mean": 0.036645476430033644,
         "baseline_noise_std": 0.0029352328934652136,
-        "test_eval_mean": 0.05106120784461382,
+        "test_eval_mean": 0.05580973495108386,
         "test_eval_values": {
-          "t008": 0.0368156265252037,
           "t009": 0.067319297157228,
           "t010": 0.0429150401847437,
           "t011": 0.05719486751127988
         },
+        "test_eval_by_seed": {
+          "101": 0.067319297157228,
+          "102": 0.0429150401847437,
+          "103": 0.05719486751127988
+        },
+        "test_eval_recorded": true,
         "gpu_run_s": 189.734,
         "queue_wait_s": 0.0117,
         "eval_gpu_s": 15.2453,
@@ -487,14 +520,18 @@
         },
         "baseline_confirm_mean": 0.036645476430033644,
         "baseline_noise_std": 0.0029352328934652136,
-        "test_eval_mean": 0.038053004463203255,
+        "test_eval_mean": 0.0324314803412805,
         "test_eval_values": {
-          "t001": 0.04808001309633255,
-          "t002": 0.04489056819584221,
           "t009": 0.03274713558144868,
           "t010": 0.032492122408002616,
           "t011": 0.032055183034390214
         },
+        "test_eval_by_seed": {
+          "101": 0.03274713558144868,
+          "102": 0.032492122408002616,
+          "103": 0.032055183034390214
+        },
+        "test_eval_recorded": true,
         "gpu_run_s": 155.5208,
         "queue_wait_s": 0.0138,
         "eval_gpu_s": 11.149,
@@ -590,6 +627,25 @@
       "treatment_minus_control": -0.018392634941264988,
       "improvement": 0.018392634941264988,
       "complete_pair": true,
+      "confirm_pair_seeds": [
+        101,
+        102,
+        103
+      ],
+      "n_confirm_pairs": 3,
+      "n_confirm_pairs_expected": 3,
+      "test_evaluation": {
+        "seeds": [
+          101,
+          102,
+          103
+        ],
+        "n_pairs": 3,
+        "n_expected": 3,
+        "control_mean": 0.05580973495108386,
+        "treatment_mean": 0.0324314803412805,
+        "treatment_minus_control": -0.023378254609803358
+      },
       "notes": []
     },
     {
@@ -640,14 +696,18 @@
         },
         "baseline_confirm_mean": 0.036645476430033644,
         "baseline_noise_std": 0.0029352328934652136,
-        "test_eval_mean": 0.038053004463203255,
+        "test_eval_mean": 0.0324314803412805,
         "test_eval_values": {
-          "t001": 0.04808001309633255,
-          "t002": 0.04489056819584221,
           "t009": 0.03274713558144868,
           "t010": 0.032492122408002616,
           "t011": 0.032055183034390214
         },
+        "test_eval_by_seed": {
+          "101": 0.03274713558144868,
+          "102": 0.032492122408002616,
+          "103": 0.032055183034390214
+        },
+        "test_eval_recorded": true,
         "gpu_run_s": 157.5412,
         "queue_wait_s": 0.009,
         "eval_gpu_s": 10.1491,
@@ -780,14 +840,18 @@
         },
         "baseline_confirm_mean": 0.036645476430033644,
         "baseline_noise_std": 0.0029352328934652136,
-        "test_eval_mean": 0.038053004463203255,
+        "test_eval_mean": 0.0324314803412805,
         "test_eval_values": {
-          "t001": 0.04808001309633255,
-          "t002": 0.04489056819584221,
           "t009": 0.03274713558144868,
           "t010": 0.032492122408002616,
           "t011": 0.032055183034390214
         },
+        "test_eval_by_seed": {
+          "101": 0.03274713558144868,
+          "102": 0.032492122408002616,
+          "103": 0.032055183034390214
+        },
+        "test_eval_recorded": true,
         "gpu_run_s": 155.8507,
         "queue_wait_s": 0.0098,
         "eval_gpu_s": 10.1643,
@@ -883,6 +947,25 @@
       "treatment_minus_control": 0.0,
       "improvement": -0.0,
       "complete_pair": true,
+      "confirm_pair_seeds": [
+        101,
+        102,
+        103
+      ],
+      "n_confirm_pairs": 3,
+      "n_confirm_pairs_expected": 3,
+      "test_evaluation": {
+        "seeds": [
+          101,
+          102,
+          103
+        ],
+        "n_pairs": 3,
+        "n_expected": 3,
+        "control_mean": 0.0324314803412805,
+        "treatment_mean": 0.0324314803412805,
+        "treatment_minus_control": 0.0
+      },
       "notes": []
     }
   ],
@@ -890,12 +973,14 @@
     "n_search_seeds_planned": 3,
     "n_complete_pairs": 3,
     "n_incomplete_pairs": 0,
+    "n_test_pairs": 9,
+    "n_test_pairs_expected": 9,
     "paired_diffs": [
-      -0.000224948491280276,
+      -0.0002249484912802783,
       -0.018392634941264988,
       0.0
     ],
-    "diff_mean": -0.006205861144181754,
+    "diff_mean": -0.006205861144181756,
     "diff_std": 0.010554654998714462,
     "control_mean": 0.042851337574215394,
     "control_std": 0.010554654998714462,

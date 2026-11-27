@@ -140,6 +140,7 @@ class Executor:
                 "run_dir": str(run_dir),
                 "cause": cause,
                 "overrides": overrides or {},
+                "timeout_s": trial.get("effective_timeout_s"),
             },
             payload_summary={"args": args, "code_hash": launched},
         )
@@ -179,6 +180,7 @@ class Executor:
             "overrides": overrides or {},
             "code_hash": launched,
             "adopted": False,
+            "timeout_s": trial.get("effective_timeout_s"),
         }
         trial.setdefault("attempts", []).append(attempt)
         trial["status"] = "running"
@@ -275,6 +277,7 @@ class Executor:
                 "adopted": True,
             }
             attempts.append(attempt)
+            attempt["timeout_s"] = target.get("timeout_s") or trial.get("effective_timeout_s")
             attempts.sort(key=lambda a: int(a.get("attempt") or 0))
 
         if trial.get("status") in ("queued", "running", None):
@@ -324,7 +327,7 @@ class Executor:
         going and the next service start re-attaches to it.
         """
         run_dir = Path(attempt["run_dir"])
-        timeout_s = trial.get("effective_timeout_s") or spec["budget"]["trial_timeout_s"]
+        timeout_s = attempt.get("timeout_s") or spec["budget"]["trial_timeout_s"]
         monitor = OnlineMonitor(
             run_dir,
             spec["online"],

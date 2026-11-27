@@ -140,6 +140,7 @@ class CampaignStore:
         self.trials_dir = self.dir / "trials"
         self.report_dir = self.dir / "report"
         self._lock = threading.RLock()
+        self.confirmation_lock = threading.Lock()
         self._seq = None
         self.listeners: list[Callable[[dict], None]] = []
 
@@ -223,6 +224,13 @@ class CampaignStore:
     def events(self, since_seq: int = 0, kinds: tuple[str, ...] | None = None) -> list[dict]:
         rows = [r for r in read_jsonl(self.events_path) if r.get("seq", 0) > since_seq]
         return [r for r in rows if kinds is None or r.get("kind") in kinds]
+
+    def attempt_event_once(self, event_type: str, trial_id: str, attempt: int, **fields) -> dict:
+        with self._lock:
+            for row in self.events(kinds=(event_type,)):
+                if row.get("trial_id") == trial_id and row.get("attempt") == attempt:
+                    return row
+            return self.event(event_type, trial_id=trial_id, attempt=attempt, **fields)
 
     def events_for_run(self, run_id: str, *, judgment_round: int | None = None) -> list[dict]:
         """All events linked to one attempt ``run_id`` (and optionally one ``judgment_round``)."""
@@ -387,7 +395,7 @@ class CampaignStore:
             self.save_attempt_verdict(trial_id, attempt_no, record, emit_event=emit_event)
             return record
 
-    def backfill_missing_verdicts(self, *, jobs=None, emit_event: bool = True) -> list[dict]:
+    def backfill_missing_verdicts(self, *, jobs=None, emit_event: bool = True, skip_active: bool = False) -> list[dict]:
         """Scan all trials/attempt dirs and idempotently backfill any finished attempt missing a verdict."""
         finished_statuses = ("succeeded", "failed", "cancelled")
         backfilled: list[dict] = []
@@ -411,6 +419,9 @@ class CampaignStore:
                         if m:
                             attempt_nos.add(int(m.group(1)))
                 for attempt_no in sorted(attempt_nos):
+                    if skip_active and (trial or {}).get("status") == "running" and attempt_no == max(attempt_nos):
+                        # The driver will publish an authoritative resolution when settling this attempt.
+                        continue
                     if self.load_attempt_verdict(trial_id, attempt_no) is not None:
                         continue
                     entry = by_no.get(attempt_no) or {}

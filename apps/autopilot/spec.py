@@ -99,38 +99,12 @@ class SpecError(ValueError):
 
 
 def _normalize_retention(raw_retention, *, mode: str = "dev") -> dict:
-    """Delegate to ``state.normalize_retention_policy`` when available, else apply identical canonical defaults."""
-    try:
-        from . import state as state_mod
+    from .state import normalize_retention_policy
 
-        normalizer = getattr(state_mod, "normalize_retention_policy", None)
-        if callable(normalizer):
-            result = normalizer(raw_retention, mode=mode)
-            if isinstance(result, dict):
-                return result
-    except Exception:
-        pass
-    base = copy.deepcopy(RETENTION_PRESETS["keep_baseline_and_top_k"])
-    if raw_retention is None:
-        return base
-    if isinstance(raw_retention, str):
-        if raw_retention not in RETENTION_PRESETS:
-            raise SpecError(f"retention 预设只能是 {', '.join(RETENTION_PRESETS)}")
-        return copy.deepcopy(RETENTION_PRESETS[raw_retention])
-    if not isinstance(raw_retention, dict):
-        raise SpecError("retention 必须是 JSON 对象或预设名称")
-    preset = raw_retention.get("preset")
-    if preset is not None:
-        if not isinstance(preset, str) or preset not in RETENTION_PRESETS:
-            raise SpecError(f"retention.preset 只能是 {', '.join(RETENTION_PRESETS)}")
-        base = copy.deepcopy(RETENTION_PRESETS[preset])
-    merged = {**base, **raw_retention}
-    for bkey in ("keep_baseline", "cleanup_temp_states", "prune_unranked_checkpoints",
-                 "confirmed_by_operator", "require_confirmation_for_delete"):
-        if bkey in merged and type(merged[bkey]) is not bool:
-            raise SpecError(f"retention.{bkey} 必须是布尔值")
-    merged["keep_top_k"] = _number(merged.get("keep_top_k", 2), "retention.keep_top_k", kind=int, minimum=0, maximum=999)
-    return merged
+    try:
+        return normalize_retention_policy(raw_retention, mode=mode)
+    except ValueError as exc:
+        raise SpecError(str(exc)) from exc
 
 
 def default_spec(mode: str = "dev") -> dict:
@@ -717,7 +691,9 @@ def build_paired_experiment(config: dict, repo_root: Path) -> dict:
     baseline_trials = len(baseline_seeds)
     extra_baseline_confirm = sum(1 for s in confirm_seeds_cfg if s not in baseline_seeds)
     confirm_trial_budget = confirm_top_k * len(confirm_seeds_cfg) + extra_baseline_confirm
-    total_max_trials = baseline_trials + search_trial_budget + confirm_trial_budget
+    reproduction_repeats = _number(config.get("reproduction_repeats", 0), "reproduction_repeats",
+                                   kind=int, minimum=0, maximum=10)
+    total_max_trials = baseline_trials + search_trial_budget + confirm_trial_budget + reproduction_repeats
 
     trial_timeout_s = _number(config.get("trial_timeout_s", 1800.0), "trial_timeout_s", minimum=1.0)
     search_seconds_budget = _number(config.get("search_seconds_budget"), "search_seconds_budget", minimum=1.0, allow_none=True)
@@ -752,7 +728,6 @@ def build_paired_experiment(config: dict, repo_root: Path) -> dict:
     retention = config.get("retention")
     experience_snapshot = config.get("experience_snapshot")
     allow_early_stop_ranking = bool(config.get("allow_early_stop_ranking", False))
-    reproduction_repeats = _number(config.get("reproduction_repeats", 0), "reproduction_repeats", kind=int, minimum=0, maximum=10)
     reproduction_tolerance = _number(config.get("reproduction_tolerance", 1e-4), "reproduction_tolerance", minimum=0.0)
     max_judgment_rounds = _number(config.get("max_judgment_rounds", 3), "max_judgment_rounds", kind=int, minimum=1, maximum=10)
     title_prefix = config.get("title") or ("实验 A：逐轮反馈消融" if kind == "feedback_ablation" else "实验 B：TPE vs 随机搜索")

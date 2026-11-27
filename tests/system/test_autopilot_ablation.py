@@ -15,9 +15,9 @@ from apps.autopilot.agents.base import Finding
 from apps.autopilot.comparison import compare_campaigns, load_comparison, write_comparison
 from apps.autopilot.evidence import Evidence
 from apps.autopilot.files import write_json
-from apps.autopilot.memory import CampaignStore, KnowledgeBase
-from apps.autopilot.planner import Planner, confirm_seeds
-from apps.autopilot.reporter import confirmation, render_irreversible_impact, write as write_report
+from apps.autopilot.memory import CampaignStore
+from apps.autopilot.planner import Planner
+from apps.autopilot.reporter import render_irreversible_impact, write as write_report
 from apps.autopilot.scheduler import (
     Scheduler,
     budget_state,
@@ -754,7 +754,48 @@ class ComparisonAndReporterTest(unittest.TestCase):
             joined_caveats = "\n".join(comp2["summary"]["caveats"])
             self.assertIn("未改变候选顺序", joined_caveats)
             self.assertIn("确认运行不完整", joined_caveats)
-            self.assertIn("噪声范围", joined_caveats)
+            self.assertIsNone(comp2["summary"]["within_baseline_noise"])
+            self.assertIsNone(comp2["summary"]["diff_mean"])
+            self.assertEqual(comp2["summary"]["paired_diffs"], [])
+
+
+    def test_shared_confirmation_seeds_and_experience_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = {"group_id": "reviewed-pair", "kind": "search_ablation", "pairs": [
+                {"search_seed": 0, "control": "score-ctrl", "treatment": "score-treat"}]}
+            for arm, cid, scores in (("control", "score-ctrl", [0.2, 0.3, 0.4]),
+                                     ("treatment", "score-treat", [0.1, 0.2, 0.3])):
+                seeds = [101, 102, 103]
+                self._write_mock_campaign(root, cid, arm=arm, kind="search_ablation",
+                                          strategy="tpe" if arm == "treatment" else "random_search",
+                                          confirm_scores=dict(zip(seeds, scores)), baseline_scores={1: 0.3, 2: 0.4})
+                store = CampaignStore(root, cid)
+                all_scores = {}
+                for trial in store.trials():
+                    seed = trial["params"]["seed"]
+                    if trial["params"]["lr"] == 0.0003:
+                        all_scores[trial["trial_id"]] = scores[seeds.index(seed)] if seed in seeds else 10.0
+                store.update_state(lambda state: state.update(test_evaluation={
+                    "groups": {"best": {"angle_mae": all_scores, "mean": 9.9}}}))
+            comparison = compare_campaigns(root, manifest)
+            test_scores = comparison["pairs"][0]["test_evaluation"]
+            self.assertEqual(test_scores["seeds"], [101, 102, 103])
+            self.assertEqual(test_scores["n_pairs"], 3)
+            self.assertAlmostEqual(test_scores["treatment_minus_control"], -0.1)
+
+            for arm, seed in (("score-ctrl", "101"), ("score-treat", "103")):
+                path = root / arm / "report" / "confirmation.json"
+                conf = json.loads(path.read_text(encoding="utf-8"))
+                conf["recommended"]["values"] = {seed: conf["recommended"]["values"][seed]}
+                path.write_text(json.dumps(conf), encoding="utf-8")
+            CampaignStore(root, "score-treat").update_state(
+                lambda s: s["provenance"]["experience_snapshot"].update(initial_sha256="other-snapshot"))
+            result = compare_campaigns(root, manifest)
+            self.assertFalse(result["manifest"]["provenance_checks"]["all_consistent"])
+            self.assertEqual(result["pairs"][0]["n_confirm_pairs"], 0)
+            self.assertIsNone(result["summary"]["diff_mean"])
+            self.assertFalse(result["summary"]["paired_diffs"])
 
 
 class EndToEndPairedHarnessTest(unittest.TestCase):

@@ -178,6 +178,7 @@ export function ComparisonView({ groupId, embedded = false }: { groupId: string;
         <Tag color={r.complete_pair ? 'green' : 'orange'}>
           对 {r.control.n_confirm_actual}/{r.control.n_confirm_expected} · 实 {r.treatment.n_confirm_actual}/
           {r.treatment.n_confirm_expected}
+          {r.n_confirm_pairs !== undefined && ` · 共同 ${r.n_confirm_pairs}/${r.n_confirm_pairs_expected}`}
         </Tag>
       ),
     },

@@ -14,7 +14,6 @@ operations (unauthorized deletions, quota expansion, objective/split changes on 
 
 from __future__ import annotations
 
-import shutil
 import sys
 import threading
 import time
@@ -27,23 +26,46 @@ from apps.common.datasets import DEFAULT_DATA
 from apps.console.presets import TRAIN_MODULE
 from apps.train.common.outcome import categorized_failure
 
-from . import reporter, rollback, state as state_mod, verifier
+from . import reporter, rollback, verifier
+from . import state as state_mod
 from .agents import build_specialists
 from .agents.base import Finding
 from .agents.benchmark import noise
 from .data import ensure_split
-from .evidence import (Evidence, build_attempt_verdict, effective_params, make_run_id, summarize_attempt)
+from .evidence import (
+    Evidence,
+    build_attempt_verdict,
+    effective_params,
+    make_run_id,
+    summarize_attempt,
+)
 from .executor import FINISHED, Executor
 from .files import read_json, write_json
-from .memory import CampaignStore, KnowledgeBase, snapshot_knowledge_base, valid_campaign_id
+from .memory import (
+    CampaignStore,
+    KnowledgeBase,
+    snapshot_knowledge_base,
+    valid_campaign_id,
+)
 from .planner import Planner
-from .provenance import code_state, environment, evaluator_fingerprint, fingerprint, image_content_digest
-from .scheduler import Scheduler, budget_state, effective_trial_timeout_s, reproduction_fingerprint
+from .provenance import (
+    code_state,
+    environment,
+    evaluator_fingerprint,
+    fingerprint,
+    image_content_digest,
+)
+from .scheduler import (
+    Scheduler,
+    budget_state,
+    effective_trial_timeout_s,
+    reproduction_fingerprint,
+    reproduction_key,
+)
 from .spec import SpecError, resolve_args, validate_spec
 from .state import drop_states
 from .strategies.tpe import record_rejection
-from .verifier import (CONFIG_FAILURES, INFRA_FAILURES, ONLINE_FINDING_KINDS, postcheck, precheck,
-                       replay_online_findings)
+from .verifier import ONLINE_FINDING_KINDS, precheck, replay_online_findings
 
 ACTIVE = ("running", "pausing", "stopping", "finishing")
 EDITABLE = ("draft", "paused")
@@ -135,6 +157,7 @@ class AutoPilotService:
         self.drive_module = drive_module
         self._stores: dict[str, CampaignStore] = {}
         self._drivers: dict[str, threading.Thread] = {}
+        self._sequences: dict[str, threading.Thread] = {}
         self._lock = threading.RLock()
         self._closing = threading.Event()
 
@@ -157,7 +180,9 @@ class AutoPilotService:
                     src_path = Path(snapshot_src)
                     if not src_path.is_absolute():
                         src_path = (self.repo_root / src_path).resolve()
-                    source = src_path if src_path.is_file() else self.knowledge
+                    if not src_path.is_file():
+                        raise CampaignError(f"找不到初始经验快照：{src_path}", 422)
+                    source = src_path
                 else:
                     source = self.knowledge
                 kb, manifest = snapshot_knowledge_base(source, isolated_path)
@@ -169,21 +194,14 @@ class AutoPilotService:
 
     def _recover_store(self, store: CampaignStore) -> None:
         """Recover unrecorded dispatched jobs (crash-after-submit) and backfill any missing attempt verdicts."""
-        recover_fn = getattr(self.executor, "recover_unrecorded", None) or getattr(state_mod, "recover_unrecorded_dispatches", None)
-        if recover_fn is not None:
-            try:
-                if recover_fn is getattr(self.executor, "recover_unrecorded", None):
-                    recover_fn(store)
-                else:
-                    recover_fn(store, self.jobs)
-            except Exception as exc:
-                store.event("note", source="executor", title="恢复未写回派发记录出错", text=str(exc))
-        backfill_fn = getattr(store, "backfill_missing_verdicts", None)
-        if backfill_fn is not None:
-            try:
-                backfill_fn(jobs=self.jobs, emit_event=True)
-            except Exception as exc:
-                store.event("note", source="memory", title="补齐缺失尝试判定出错", text=str(exc))
+        try:
+            self.executor.recover_unrecorded(store)
+        except Exception as exc:
+            store.event("note", source="executor", title="恢复未写回派发记录出错", text=str(exc))
+        try:
+            store.backfill_missing_verdicts(jobs=self.jobs, emit_event=True, skip_active=True)
+        except (OSError, ValueError) as exc:
+            store.event("note", source="memory", title="补齐缺失尝试判定出错", text=str(exc))
 
     # ---- lifecycle --------------------------------------------------------------------------
     def start(self) -> AutoPilotService:
@@ -212,13 +230,116 @@ class AutoPilotService:
                 continue
             store.event("campaign", status="recovered", note="控制台重启后恢复")
             self._spawn(cid)
+        self._recover_paired_sequences(boot)
         return self
 
     def shutdown(self, timeout: float = 10.0) -> None:
         """Stop the drivers; running trials keep running and are re-attached on the next start."""
         self._closing.set()
-        for thread in list(self._drivers.values()):
+        with self._lock:
+            sequence_threads = list(self._sequences.values())
+        for thread in sequence_threads:
             thread.join(timeout=timeout)
+        with self._lock:
+            drivers = list(self._drivers.values())
+        for thread in drivers:
+            thread.join(timeout=timeout)
+
+    def start_paired_sequence(self, group_id: str, ordered_cids: list[str]) -> tuple[list[str], list[str]]:
+        if (not valid_campaign_id(group_id) or not ordered_cids or not all(map(valid_campaign_id, ordered_cids))
+                or len(set(ordered_cids)) != len(ordered_cids)):
+            raise CampaignError("配对实验的编号或执行顺序无效", 422)
+        for cid in ordered_cids:
+            self._existing(cid)
+        root = (self.root / "comparisons").resolve()
+        path = root / group_id / "sequence.json"
+        if path.parent.resolve().parent != root:
+            raise CampaignError("配对实验的存储位置无效", 422)
+        with self._lock:
+            if path.exists():
+                raise CampaignError("配对实验队列已经存在")
+            seq = {"campaigns": list(ordered_cids), "cursor": 0, "status": "active"}
+            write_json(path, seq)
+            self.start_campaign(ordered_cids[0], source="console:paired")
+            self._watch_sequence(path)
+        return ordered_cids[:1], ordered_cids[1:]
+
+    def _recover_paired_sequences(self, boot: float) -> None:
+        root = self.root / "comparisons"
+        for directory in sorted(root.iterdir()) if root.is_dir() else ():
+            if not directory.is_dir() or not valid_campaign_id(directory.name) or directory.resolve().parent != root.resolve():
+                continue
+            path = directory / "sequence.json"
+            seq = read_json(path)
+            if seq is None and not path.exists():
+                # Older consoles recorded the ordered pairs and who started the first arm.
+                manifest = read_json(directory / "manifest.json") or {}
+                order = [p.get(arm) for p in manifest.get("pairs", []) if isinstance(p, dict)
+                         for arm in p.get("arm_order", []) if arm in ("control", "treatment", "reference")]
+                if not order or not all(valid_campaign_id(cid) and self.store(cid).exists() for cid in order):
+                    continue
+                statuses = [self.store(cid).load()["state"]["status"] for cid in order]
+                if "draft" not in statuses or not any(e.get("source") == "console:paired"
+                        for e in self.store(order[0]).events(kinds=("campaign",))):
+                    continue
+                seq = {"campaigns": order, "cursor": 0, "status": "active"}
+                seq["created_before_boot"] = (directory / "manifest.json").stat().st_mtime < boot
+                write_json(path, seq)
+            if not isinstance(seq, dict) or seq.get("status") != "active":
+                continue
+            order, cursor = seq.get("campaigns"), seq.get("cursor")
+            if (not isinstance(order, list) or not all(map(valid_campaign_id, order))
+                    or type(cursor) is not int or not 0 <= cursor < len(order)):
+                seq.update(status="failed", error="配对实验的持久队列记录无效")
+                write_json(path, seq)
+                continue
+            if seq.get("created_before_boot") or path.stat().st_mtime < boot:
+                for cid in seq["campaigns"][seq["cursor"]:]:
+                    st = self._existing(cid)
+                    status = st.load()["state"]["status"]
+                    if status == "completed":
+                        continue
+                    if status == "draft":
+                        st.update_state(lambda s: s.update(status="paused", pause_requested=False))
+                        st.event("campaign", status="paused", source="reboot", note="等待操作者继续配对实验")
+                    break
+                seq.pop("created_before_boot", None)
+                write_json(path, seq)
+            self._watch_sequence(path)
+
+    def _watch_sequence(self, path: Path) -> None:
+        with self._lock:
+            existing = self._sequences.get(path.parent.name)
+            if self._closing.is_set() or (existing and existing.is_alive()):
+                return
+            thread = threading.Thread(target=self._advance_sequence, args=(path,),
+                                      name=f"autopilot-paired-{path.parent.name}", daemon=True)
+            self._sequences[path.parent.name] = thread
+            thread.start()
+
+    def _advance_sequence(self, path: Path) -> None:
+        seq = read_json(path)
+        while not self._closing.is_set() and seq["status"] == "active":
+            cid = seq["campaigns"][seq["cursor"]]
+            try:
+                status = self._existing(cid).load()["state"]["status"]
+                if status == "draft":
+                    self.start_campaign(cid, source="console:paired")
+                elif status == "completed":
+                    seq["cursor"] += 1
+                    if seq["cursor"] == len(seq["campaigns"]):
+                        seq["status"] = "completed"
+                    write_json(path, seq)
+                    continue
+                elif status in ("stopped", "failed"):
+                    seq["status"] = status
+                    write_json(path, seq)
+                    return
+            except (CampaignError, FileNotFoundError) as exc:
+                seq.update(status="failed", error=str(exc))
+                write_json(path, seq)
+                return
+            self._closing.wait(min(max(self.poll_s, 0.05), 0.5))
 
     def campaign_ids(self) -> list[str]:
         """Campaign directories under the root. A directory whose name is not a campaign id (copied by hand,
@@ -415,7 +536,9 @@ class AutoPilotService:
                 src_path = Path(snap_src)
                 if not src_path.is_absolute():
                     src_path = (self.repo_root / src_path).resolve()
-                source_kb = src_path if src_path.is_file() else self.knowledge
+                if not src_path.is_file():
+                    raise CampaignError(f"找不到初始经验快照：{src_path}", 422)
+                source_kb = src_path
             else:
                 source_kb = self.knowledge
             kb, manifest = snapshot_knowledge_base(source_kb, store.dir / "knowledge.jsonl")
@@ -441,6 +564,20 @@ class AutoPilotService:
             raise CampaignError(f"campaign 已开始运行，不能修改 {', '.join(changed_locked)}", 422)
         raw = {k: v for k, v in doc["spec"].items() if k != "schema_version"}
         for key, value in patch.items():
+            if key == "retention" and isinstance(value, dict):
+                previous = raw.get(key) or {}
+                if "preset" in value and value["preset"] != previous.get("preset"):
+                    raw[key] = dict(value)
+                    continue
+                previous = dict(previous)
+                for canonical, alias in (("cleanup_temp_states", "drop_trial_states_on_finish"),
+                                         ("prune_unranked_checkpoints", "prune_checkpoints_on_finish")):
+                    if canonical in value:
+                        previous.pop(alias, None)
+                    if alias in value:
+                        previous.pop(canonical, None)
+                raw[key] = {**previous, **value}
+                continue
             if isinstance(value, dict) and isinstance(raw.get(key), dict):
                 raw[key] = {**raw[key], **value}
             else:
@@ -655,7 +792,7 @@ class AutoPilotService:
             "rationale": reason or f"同配置同 seed 复测 {source_trial_id}（第 {repeat_index} 次）",
             "expected": "在预定容差内复现原指标", "delta": {}, "kind": "reproduction",
         }
-        check = self._precheck(store, doc, effective_params(source_trial), {}, origin=origin)
+        check = self._precheck(store, doc, source_trial["params"], {}, origin=origin)
         if not check["passed"]:
             return {"queued": False, "trial": None, "precheck": {k: check[k] for k in ("passed", "reasons", "warnings")}}
         rec = scheduler.enqueue_reproduction(
@@ -738,170 +875,27 @@ class AutoPilotService:
         delete/overwrite data or checkpoints, expand quota or GPU, change objective/metric, modify split/test.
         """
         store = self._existing(cid)
-        doc = store.load()
-        eff_payload = dict(payload or {})
-        if targets is not None and "targets" not in eff_payload:
-            eff_payload["targets"] = list(targets)
-        actions_mod = _actions_module()
-        if actions_mod is not None and hasattr(actions_mod, "request_irreversible_change") and category is None:
-            res = actions_mod.request_irreversible_change(
-                store,
-                operation=operation,
-                payload=eff_payload,
-                source=source,
-                new_campaign_id=new_campaign_id or eff_payload.get("new_campaign_id"),
-            )
-            if isinstance(res, dict) and isinstance(res.get("pending"), dict):
-                return res["pending"]
+        from .actions import request_irreversible_change
 
-        # Direct path when category is explicitly specified or request_irreversible_change returned not_irreversible.
-        classify_fn = getattr(state_mod, "classify_irreversible_request", None)
-        preview_fn = getattr(state_mod, "build_impact_preview", None)
-        create_fn = getattr(state_mod, "create_irreversible_pending", None)
-        info = classify_fn(operation, eff_payload, campaign_doc=doc) if classify_fn else None
-        resolved_cat = category or (info or {}).get("category")
-        if resolved_cat is None:
-            op_l = str(operation).lower()
-            if any(k in op_l for k in ("delete", "prune", "clean", "overwrite", "drop")):
-                resolved_cat = "delete_or_overwrite"
-            elif any(k in op_l for k in ("quota", "budget", "gpu")):
-                resolved_cat = "expand_quota_or_gpu"
-            elif any(k in op_l for k in ("objective", "metric")):
-                resolved_cat = "change_objective_or_metric"
-            elif any(k in op_l for k in ("split", "test", "data")):
-                resolved_cat = "modify_split_or_test"
-            else:
-                raise CampaignError(f"未识别的不可逆操作类型：{operation}", 422)
-        if new_campaign_id and "new_campaign_id" not in eff_payload:
-            eff_payload["new_campaign_id"] = new_campaign_id
-        resolved_targets = list(targets if targets is not None else (eff_payload.get("targets") or []))
-        creates_linked = bool(
-            (info or {}).get("creates_linked_campaign")
-            or (resolved_cat in ("change_objective_or_metric", "modify_split_or_test") and doc["state"].get("started_unix_s"))
+        result = request_irreversible_change(
+            store, operation=operation, payload=payload, category=category, targets=targets, source=source,
+            new_campaign_id=new_campaign_id, repo_root=self.repo_root,
         )
-        impact_preview = (
-            preview_fn(resolved_cat, campaign_doc=doc, payload=eff_payload, targets=resolved_targets, operation=operation)
-            if preview_fn
-            else {
-                "category": resolved_cat,
-                "operation": operation,
-                "campaign_id": cid,
-                "creates_linked_campaign": creates_linked,
-                "targets": resolved_targets,
-                "payload": eff_payload,
-                "summary": f"不可逆操作（{resolved_cat}）：{operation}",
-            }
-        )
-        if create_fn is not None:
-            return create_fn(
-                store, category=resolved_cat, operation=operation, payload=eff_payload,
-                impact_preview=impact_preview, source=source,
-            )
-        item = {
-            "id": self._pending_id(doc),
-            "kind": "irreversible_operation",
-            "category": resolved_cat,
-            "operation": operation,
-            "campaign_id": cid,
-            "source": source,
-            "payload": eff_payload,
-            "targets": resolved_targets,
-            "impact_preview": impact_preview,
-            "creates_linked_campaign": creates_linked,
-            "linked_campaign_id": None,
-            "proposals": [],
-            "precheck": {"passed": True, "reasons": []},
-            "status": "pending_confirmation",
-            "created_unix_s": time.time(),
-        }
-        store.update_state(lambda s: s.setdefault("pending", []).append(item))
-        store.event("pending", pending_id=item["id"], pending_kind="irreversible_operation",
-                    category=resolved_cat, operation=operation, source=source,
-                    summary=impact_preview.get("summary") or f"待确认不可逆操作：{operation}")
-        return item
+        if result.get("pending") is None:
+            raise CampaignError(f"未识别的不可逆操作类型：{operation}", 422)
+        return result["pending"]
 
     @staticmethod
     def _pending_id(doc: dict) -> str:
         return f"pa-{len(doc['state'].get('pending') or []) + 1:03d}"
 
-    def _execute_irreversible_pending(self, store: CampaignStore, doc: dict, item: dict, *, source: str) -> dict:
-        """Execute a confirmed ``irreversible_operation`` item via actions/state helpers."""
-        actions_mod = _actions_module()
-        if actions_mod is not None and hasattr(actions_mod, "execute_confirmed_irreversible"):
-            res = actions_mod.execute_confirmed_irreversible(store, item, service=self, source=source)
-            if isinstance(res, dict):
-                return res
-
-        category = item.get("category")
-        payload = dict(item.get("payload") or {})
-        outcome: dict = {"category": category, "operation": item.get("operation")}
-
-        if item.get("creates_linked_campaign") or (
-            category in ("change_objective_or_metric", "modify_split_or_test") and doc["state"].get("started_unix_s")
-        ):
-            build_linked = getattr(state_mod, "build_linked_campaign_spec", None)
-            if build_linked is not None:
-                built = build_linked(
-                    doc, payload,
-                    new_campaign_id=payload.get("new_campaign_id"),
-                    pending_id=item["id"], category=category,
-                    reason=payload.get("reason") or f"确认修改 {category}",
-                )
-                linked_spec = built["spec"] if isinstance(built, dict) and "spec" in built else built
-            else:
-                base_spec = {k: v for k, v in doc["spec"].items() if k != "schema_version"}
-                new_id = payload.get("new_campaign_id") or f"{doc['spec']['campaign_id']}-v2"
-                linked_spec = {**base_spec, "campaign_id": new_id}
-                for key, val in payload.items():
-                    if key in ("new_campaign_id", "reason"):
-                        continue
-                    if isinstance(val, dict) and isinstance(linked_spec.get(key), dict):
-                        linked_spec[key] = {**linked_spec[key], **val}
-                    else:
-                        linked_spec[key] = val
-                linked_spec["lineage"] = {
-                    "parent_campaign_id": doc["spec"]["campaign_id"],
-                    "derived_from_pending_id": item["id"],
-                    "change_category": category,
-                    "change_reason": payload.get("reason") or "",
-                }
-            created = self.create_campaign(linked_spec, created_by=doc["spec"].get("created_by", "user"),
-                                           source=f"confirmed:{item['id']}")
-            outcome["linked_campaign_id"] = created["campaign_id"]
-            outcome["created_linked_campaign"] = True
-            return outcome
-
-        if category == "delete_or_overwrite":
-            removed = []
-            targets = list(item.get("targets") or (item.get("impact_preview") or {}).get("targets") or payload.get("targets") or [])
-            for raw_target in targets:
-                tpath = Path(raw_target["path"] if isinstance(raw_target, dict) else raw_target)
-                if tpath.is_dir():
-                    shutil.rmtree(tpath, ignore_errors=True)
-                    removed.append(str(tpath))
-                elif tpath.is_file():
-                    tpath.unlink(missing_ok=True)
-                    removed.append(str(tpath))
-            outcome["removed"] = removed
-            return outcome
-
-        if category == "expand_quota_or_gpu":
-            patch = {k: v for k, v in payload.items() if k in ("budget", "fixed", "rollback")}
-            if patch:
-                raw = {k: v for k, v in doc["spec"].items() if k != "schema_version"}
-                for k, v in patch.items():
-                    raw[k] = {**raw[k], **v} if isinstance(v, dict) and isinstance(raw.get(k), dict) else v
-                spec = validate_spec(raw, self.repo_root)
-                latest = store.load()
-                latest["spec"] = spec
-                store.save(latest)
-                outcome["updated_fields"] = sorted(patch)
-            return outcome
-
-        return outcome
-
     def resolve_pending(self, cid: str, pid: str, *, confirm: bool, source: str = "console") -> dict:
         store = self._existing(cid)
+        with store.confirmation_lock:
+            return self._resolve_pending(store, pid, confirm=confirm, source=source)
+
+    def _resolve_pending(self, store: CampaignStore, pid: str, *, confirm: bool, source: str) -> dict:
+        cid = store.campaign_id
         doc = store.load()
         item = next((p for p in doc["state"].get("pending") or [] if p["id"] == pid), None)
         if item is None:
@@ -913,7 +907,9 @@ class AutoPilotService:
             if item["kind"] == "campaign_start":
                 self.start_campaign(cid, source=f"{item['source']}→{source}")
             elif item["kind"] == "irreversible_operation":
-                outcome = self._execute_irreversible_pending(store, doc, item, source=source)
+                from .actions import execute_confirmed_irreversible
+
+                outcome = execute_confirmed_irreversible(store, item, service=self, source=source)
             else:
                 outcome["trials"] = self.submit_trials(
                     cid, [{**p, "pending_id": pid} for p in item["proposals"]], source=item["source"])
@@ -1062,6 +1058,15 @@ class AutoPilotService:
                             note=(ev.state.get("phase_log") or [{}])[-1].get("note"))
                 self._decision_point(store, ev, f"phase:{phase_before}->{ev.state['phase']}")
             for p in proposals:
+                if p.phase == "reproduction":
+                    result = self.schedule_reproduction(store.campaign_id, p.base_trial, repeat_index=p.repeat_index,
+                                                        reason=p.rationale, source="planner")
+                    if not result["queued"]:
+                        key = reproduction_key(p.base_trial, p.repeat_index)
+                        reasons = result["precheck"]["reasons"]
+                        store.update_state(lambda s, k=key, why=reasons:
+                                           s.setdefault("reproduction_rejections", {}).update({k: why}))
+                    continue
                 origin = {"strategy": p.strategy, "agent": p.agent, "source": "rule", "base_trial": p.base_trial,
                           "finding_ids": p.finding_ids, "rationale": p.rationale, "expected": p.expected,
                           "delta": p.delta, "kind": p.kind}
@@ -1105,18 +1110,16 @@ class AutoPilotService:
 
     def _start_attempt_via_action(self, store: CampaignStore, trial: dict, attempt_no: int, *,
                                   split: dict, next_attempt: dict) -> dict:
-        """Delegate attempt launch to the bounded ``start_training`` action (preserving mock compatibility)."""
-        actions_mod = _actions_module()
-        if actions_mod is not None and hasattr(actions_mod, "start_training"):
-            res = actions_mod.start_training(
-                self.executor, store, trial, attempt_no,
-                config=None, split=split,
-                overrides=next_attempt.get("overrides"), cause=next_attempt.get("cause", "first"),
-                prechecked=True,
-            )
-            if isinstance(res, dict) and isinstance(res.get("attempt"), dict):
-                return res["attempt"]
-        return self.executor.submit(store, trial, attempt_no, **next_attempt)
+        from .actions import start_training
+
+        response = start_training(
+            self.executor, store, trial, attempt_no, split=split,
+            overrides=next_attempt.get("overrides"), cause=next_attempt["cause"],
+            prechecked=(trial.get("precheck") or {}).get("passed", True),
+        )
+        if not response["ok"]:
+            raise CampaignError(response.get("error") or "训练动作被拒绝", 422)
+        return response["attempt"]
 
     def _build_checkpoint_reader(self, store: CampaignStore, trial: dict, spec: dict):
         """Build a strictly read-only checkpoint reader wrapping ``actions.read_checkpoint`` when available."""
@@ -1167,6 +1170,146 @@ class AutoPilotService:
 
         return _reader
 
+    def _judge_attempt(self, store, trial, attempt, spec, split, eval_fp):
+        """Publish the verified result and its continuation before executing any follow-up action."""
+        from .actions import collect_metrics
+
+        record = store.load_attempt_verdict(trial["trial_id"], attempt["attempt"])
+        if record and "resolution" in record:
+            return record
+        # Old trial.json may already include counters/rollback for this attempt. Reconstruct the
+        # inputs from its predecessors only when an authoritative resolution is unavailable.
+        prior = [a for a in trial["attempts"] if a["attempt"] < attempt["attempt"]]
+        earlier_rollbacks = [r for r in trial.get("rollbacks", []) if r.get("failed_attempt", 0) < attempt["attempt"]]
+        trial = {**trial, "rollbacks": earlier_rollbacks}
+        counters = verifier.initial_counters({"attempts": prior})
+        counters["judgment_rounds"] = len(prior)
+        # A retry/rollback is charged when its own attempt has been dispatched.
+        counters["infra_retries"] += int(attempt.get("cause") == "retry")
+        counters["recovery_attempts"] += int(attempt.get("cause") == "rollback")
+        run_dir = Path(attempt["run_dir"])
+        result = read_json(run_dir / "result.json")
+        collected = collect_metrics(attempt, campaign_dir=store.dir, trial_id=trial["trial_id"],
+                                    attempt_no=attempt["attempt"])
+        failure = attempt.get("failure") or {}
+        paging = self._paging_share(attempt) if failure.get("kind") == "hang" else None
+        if paging is not None:
+            failure.update(category="platform", gpu_memory_share=paging)
+
+        # Snapshot checkpoint verification BEFORE any cleanup or next attempt.
+        snap_fn = getattr(state_mod, "snapshot_state_verification", None)
+        checkpoint_states = snap_fn(trial, campaign_dir=store.dir) if snap_fn is not None else None
+        checkpoint_reader = self._build_checkpoint_reader(store, trial, spec)
+
+        cur_doc = store.load()
+        all_trials = store.trials()
+        used_budget = _budget_snapshot(all_trials, state=cur_doc["state"], spec=spec)
+        used_budget["attempt_time_available"] = effective_trial_timeout_s(
+            spec, all_trials, trial["phase"], state=cur_doc["state"])
+
+        reflection = verifier.evaluate_reflection_step(
+            trial, attempt, result,
+            spec=spec, split=split, trials=all_trials,
+            budget_info=used_budget,
+            stop_requested=cur_doc["state"].get("stop_requested", False),
+            paging_share=paging,
+            checkpoint_reader=checkpoint_reader,
+            counters=counters,
+            code_hash=trial.get("code_hash") or attempt.get("code_hash"),
+        )
+        counters = reflection["counters"]
+
+        # Build & persist per-attempt versioned verdict/evidence record BEFORE recovery state cleanup!
+        budget_block = {
+            "phase": trial.get("phase") or "unknown",
+            "remaining_trials": max(0, int(spec["budget"]["max_trials"]) - used_budget["trials_started"]),
+            "remaining_seconds": max(0.0, float(spec["budget"]["wall_time_s"]) - used_budget["run_s"]),
+            "used_trials": used_budget["trials_started"],
+            "used_seconds": used_budget["run_s"],
+            "max_trials": spec["budget"]["max_trials"],
+            "wall_time_s": spec["budget"]["wall_time_s"],
+            "attempt_run_s": attempt.get("run_s"),
+            "attempt_lock_wait_s": attempt.get("lock_wait_s"),
+            "phase_budget": (used_budget.get("by_phase") or {}).get(trial.get("phase")),
+        }
+        rt_for_record = None
+        if reflection.get("rollback_target") is not None:
+            rt_for_record = {k: v for k, v in reflection["rollback_target"].items() if k != "plan"}
+        attempt_verdict_rec = build_attempt_verdict(
+            campaign_id=store.campaign_id,
+            trial=trial,
+            attempt=attempt,
+            spec=spec,
+            split=split,
+            verdict=reflection["verdict"],
+            decision=reflection["decision"],
+            inference=reflection["inference"],
+            budget=budget_block,
+            stop=reflection["stop"],
+            rollback_target=rt_for_record,
+            verification=reflection["verification"],
+            unknowns=reflection["unknowns"],
+            judgment_round=counters["judgment_rounds"],
+            counters=counters,
+            evaluator=eval_fp,
+            campaign_dir=store.dir,
+            checkpoint_states=checkpoint_states,
+            run_dir=run_dir,
+        )
+        attempt_verdict_rec["resolution"] = {
+            "verdict": reflection["verdict"],
+            "summary": collected.get("summary") or summarize_attempt(run_dir),
+            "next_attempt": reflection["next_attempt"],
+            "rollback_plan": (reflection.get("rollback_target") or {}).get("plan"),
+            "events": reflection["events"],
+        }
+        store.save_attempt_verdict(trial["trial_id"], attempt["attempt"], attempt_verdict_rec, emit_event=True)
+        return attempt_verdict_rec
+
+    @staticmethod
+    def _apply_attempt_decision(store, trial, attempt, record):
+        resolution = record["resolution"]
+        decision = record["decision"]
+        counters = record["counters"]
+        trial["counters"] = counters
+        attempt["judgment_round"] = record["judgment_round"]
+        attempt["decision"] = decision
+
+        def emit(event_type, **fields):
+            fields.pop("trial_id", None)
+            fields.pop("attempt", None)
+            store.attempt_event_once(event_type, trial["trial_id"], attempt["attempt"],
+                                     judgment_round=record["judgment_round"], **fields)
+
+        for item in resolution.get("events") or []:
+            fields = dict(item)
+            event_type = fields.pop("kind")
+            if event_type == "retry_skipped" and "retry_kind" in fields:
+                fields["kind"] = fields.pop("retry_kind")
+            emit(event_type, **fields)
+
+        action = decision["action"]
+        next_attempt = resolution["next_attempt"]
+        if action == "retry_infra":
+            failure = attempt.get("failure") or {}
+            emit("retry", kind=failure.get("kind"),
+                 message=failure.get("message"), evidence_ref=record["stop"].get("evidence_ref"))
+        elif action == "rollback_resume":
+            plan = resolution["rollback_plan"]
+            if not any(r.get("failed_attempt") == attempt["attempt"] for r in trial.get("rollbacks", [])):
+                trial.setdefault("rollbacks", []).append({**plan, "failed_attempt": attempt["attempt"]})
+            emit("rollback", failure=plan["kind"], from_step=plan["from_step"], from_attempt=plan["from_attempt"],
+                 lr_before=plan["lr_before"], lr=plan["lr"], reason=plan["reason"],
+                 evidence_ref=(plan.get("checkpoint_verification") or {}).get("evidence_ref"))
+        elif action == "fallback_verified_config":
+            trial["fallback"] = record["rollback_target"]
+            emit("config_fallback", target_trial_id=trial["fallback"].get("target_trial_id"),
+                 reason=trial["fallback"].get("reason"))
+        elif action in ("stop_max_rounds", "stop_budget_exhausted"):
+            trial["reflection_stop_reason"] = decision["reason"]
+            emit("reflection_stop", action=action, reason=decision["reason"])
+        return next_attempt
+
     def _run_trial(self, store: CampaignStore, trial: dict) -> None:
         doc = store.load()
         spec = doc["spec"]
@@ -1174,8 +1317,6 @@ class AutoPilotService:
         eval_fp = (doc["state"].get("provenance") or {}).get("evaluator") or evaluator_fingerprint(
             self.repo_root, module=self.eval_module,
         )
-        actions_mod = _actions_module()
-
         def should_stop():
             return bool(store.load()["state"].get("stop_requested"))
 
@@ -1186,178 +1327,58 @@ class AutoPilotService:
             store.update_state(lambda s: s.setdefault("findings", {}).setdefault(fid, finding))
             store.event("finding", **finding)
 
-        counters = verifier.initial_counters(trial)
-        next_attempt = {"cause": "first", "overrides": None}
-        last_reflection = None
-        last_summary: dict = {}
-        result = None
+        attempts = trial.get("attempts") or []
+        attempt = attempts[-1] if attempts else None
+        next_attempt = {"cause": "first", "overrides": None} if attempt is None else None
 
         while True:
-            attempts = trial.get("attempts") or []
-            if attempts and attempts[-1]["status"] == "running":
-                attempt = attempts[-1]
-            else:
-                attempt = self._start_attempt_via_action(store, trial, len(attempts) + 1,
-                                                         split=split, next_attempt=next_attempt)
+            if next_attempt is not None:
+                cap = effective_trial_timeout_s(spec, store.trials(), trial["phase"], state=store.load()["state"])
+                reason = None
+                if cap <= 0 or should_stop():
+                    reason = "停止请求或本阶段剩余训练时间已用完"
+                else:
+                    trial["effective_timeout_s"] = cap
+                    try:
+                        attempt = self._start_attempt_via_action(
+                            store, trial, len(trial.get("attempts") or []) + 1, split=split, next_attempt=next_attempt,
+                        )
+                    except CampaignError as exc:
+                        reason = str(exc)
+                if reason:
+                    if attempt is None:
+                        trial.update(status="skipped", skip_reason=reason, finished_unix_s=time.time())
+                        store.save_trial(trial)
+                        store.event("skip", trial_id=trial["trial_id"], reason=reason, phase=trial["phase"])
+                        return
+                    trial["reflection_stop_reason"] = reason
+                    store.attempt_event_once("reflection_stop", trial["trial_id"], attempt["attempt"], reason=reason)
+                    break
+                next_attempt = None
 
-            # Enforce min(single_trial_timeout, remaining_phase_seconds) when stamped or in explicit budget mode.
-            eff_timeout = trial.get("effective_timeout_s")
-            if eff_timeout is None:
-                cur_doc = store.load()
-                rem_timeout = effective_trial_timeout_s(spec, store.trials(), trial.get("phase") or "explore",
-                                                        state=cur_doc["state"])
-                if rem_timeout > 0:
-                    eff_timeout = rem_timeout
-            wait_spec = spec
-            if eff_timeout is not None and eff_timeout > 0 and eff_timeout < float(spec["budget"]["trial_timeout_s"]):
-                wait_spec = {**spec, "budget": {**spec["budget"], "trial_timeout_s": float(eff_timeout)}}
-
-            attempt = self.executor.wait(store, trial, attempt, wait_spec, should_stop=should_stop,
-                                         on_finding=on_finding, abort=self._closing.is_set)
             if attempt["status"] == "running":
-                return  # shutting down; the next start re-attaches to the job
+                cap = attempt.get("timeout_s") or trial.get("effective_timeout_s") or spec["budget"]["trial_timeout_s"]
+                wait_spec = {**spec, "budget": {**spec["budget"], "trial_timeout_s": cap}}
+                attempt = self.executor.wait(store, trial, attempt, wait_spec, should_stop=should_stop,
+                                             on_finding=on_finding, abort=self._closing.is_set)
+                if attempt["status"] == "running":
+                    return
 
-            run_dir = Path(attempt["run_dir"])
-            result = read_json(run_dir / "result.json")
-            # Bounded collect_metrics action (idempotent observation/summary read).
-            if actions_mod is not None and hasattr(actions_mod, "collect_metrics"):
-                try:
-                    collected = actions_mod.collect_metrics(
-                        attempt, campaign_dir=store.dir,
-                        trial_id=trial["trial_id"], attempt_no=attempt["attempt"],
-                    )
-                    last_summary = (collected or {}).get("summary") or summarize_attempt(run_dir)
-                except Exception:
-                    last_summary = summarize_attempt(run_dir)
-            else:
-                last_summary = summarize_attempt(run_dir)
-
-            failure = attempt.get("failure") or {}
-            paging = self._paging_share(attempt) if failure.get("kind") == "hang" else None
-            if paging is not None:
-                failure.update(category="platform", gpu_memory_share=paging)
-
-            # Snapshot checkpoint verification BEFORE any cleanup or next attempt.
-            snap_fn = getattr(state_mod, "snapshot_state_verification", None)
-            checkpoint_states = snap_fn(trial, campaign_dir=store.dir) if snap_fn is not None else None
-            checkpoint_reader = self._build_checkpoint_reader(store, trial, spec)
-
-            cur_doc = store.load()
-            all_trials = store.trials()
-            used_budget = _budget_snapshot(all_trials, state=cur_doc["state"], spec=spec)
-
-            reflection = verifier.evaluate_reflection_step(
-                trial, attempt, result,
-                spec=spec, split=split, trials=all_trials,
-                budget_info=used_budget,
-                stop_requested=should_stop(),
-                paging_share=paging,
-                checkpoint_reader=checkpoint_reader,
-                counters=counters,
-                code_hash=trial.get("code_hash") or attempt.get("code_hash"),
-            )
-            last_reflection = reflection
-            counters = dict(reflection["counters"])
-            trial["counters"] = dict(counters)
-            attempt["judgment_round"] = counters["judgment_rounds"]
-            attempt["decision"] = reflection["decision"]
-            run_id = make_run_id(store.campaign_id, trial["trial_id"], attempt["attempt"])
-
-            for ev_item in reflection.get("events") or []:
-                ev_copy = dict(ev_item)
-                ev_kind = ev_copy.pop("kind")
-                if ev_kind == "retry_skipped" and "retry_kind" in ev_copy:
-                    ev_copy["kind"] = ev_copy.pop("retry_kind")
-                store.event(ev_kind, run_id=run_id, judgment_round=counters["judgment_rounds"], **ev_copy)
-
-            # Build & persist per-attempt versioned verdict/evidence record BEFORE recovery state cleanup!
-            budget_block = {
-                "phase": trial.get("phase") or "unknown",
-                "remaining_trials": max(0, int(spec["budget"]["max_trials"]) - used_budget["trials_started"]),
-                "remaining_seconds": max(0.0, float(spec["budget"]["wall_time_s"]) - used_budget["run_s"]),
-                "used_trials": used_budget["trials_started"],
-                "used_seconds": used_budget["run_s"],
-                "max_trials": spec["budget"]["max_trials"],
-                "wall_time_s": spec["budget"]["wall_time_s"],
-                "attempt_run_s": attempt.get("run_s"),
-                "attempt_lock_wait_s": attempt.get("lock_wait_s"),
-                "phase_budget": (used_budget.get("by_phase") or {}).get(trial.get("phase")),
-            }
-            rt_for_record = None
-            if reflection.get("rollback_target") is not None:
-                rt_for_record = {k: v for k, v in reflection["rollback_target"].items() if k != "plan"}
-            attempt_verdict_rec = build_attempt_verdict(
-                campaign_id=store.campaign_id,
-                trial=trial,
-                attempt=attempt,
-                spec=spec,
-                split=split,
-                verdict=reflection["verdict"],
-                decision=reflection["decision"],
-                inference=reflection["inference"],
-                budget=budget_block,
-                stop=reflection["stop"],
-                rollback_target=rt_for_record,
-                verification=reflection["verification"],
-                unknowns=reflection["unknowns"],
-                judgment_round=counters["judgment_rounds"],
-                counters=counters,
-                evaluator=eval_fp,
-                campaign_dir=store.dir,
-                checkpoint_states=checkpoint_states,
-                run_dir=run_dir,
-            )
-            store.save_attempt_verdict(trial["trial_id"], attempt["attempt"], attempt_verdict_rec, emit_event=True)
-
-            action = reflection["action"]
-            if action == "retry_infra" and reflection.get("next_attempt") is not None:
-                store.event("retry", trial_id=trial["trial_id"], attempt=attempt["attempt"],
-                            kind=failure.get("kind"), message=failure.get("message"),
-                            run_id=run_id, judgment_round=counters["judgment_rounds"],
-                            evidence_ref=(reflection.get("stop") or {}).get("evidence_ref"))
-                store.save_trial(trial)
-                next_attempt = reflection["next_attempt"]
-                continue
-
-            if action == "rollback_resume" and reflection.get("rollback_target") is not None:
-                plan_obj = reflection["rollback_target"]["plan"]
-                trial.setdefault("rollbacks", []).append({**plan_obj, "failed_attempt": attempt["attempt"]})
-                store.save_trial(trial)
-                store.event("rollback", trial_id=trial["trial_id"], attempt=attempt["attempt"],
-                            failure=failure.get("kind"), from_step=plan_obj["from_step"],
-                            from_attempt=plan_obj["from_attempt"], lr_before=plan_obj["lr_before"],
-                            lr=plan_obj["lr"], reason=plan_obj["reason"],
-                            run_id=run_id, judgment_round=counters["judgment_rounds"],
-                            evidence_ref=(plan_obj.get("checkpoint_verification") or {}).get("evidence_ref"))
-                next_attempt = reflection["next_attempt"]
-                continue
-
-            if action == "fallback_verified_config" and reflection.get("rollback_target") is not None:
-                fb = reflection["rollback_target"]
-                trial["fallback"] = fb
-                store.event("config_fallback", trial_id=trial["trial_id"], attempt=attempt["attempt"],
-                            target_trial_id=fb.get("target_trial_id"), reason=fb.get("reason"),
-                            run_id=run_id, judgment_round=counters["judgment_rounds"])
+            record = self._judge_attempt(store, trial, attempt, spec, split, eval_fp)
+            next_attempt = self._apply_attempt_decision(store, trial, attempt, record)
+            if next_attempt is None:
                 break
-
-            if action in ("stop_max_rounds", "stop_budget_exhausted"):
-                trial["reflection_stop_reason"] = reflection["decision"]["reason"]
-                store.event("reflection_stop", trial_id=trial["trial_id"], attempt=attempt["attempt"],
-                            action=action, reason=reflection["decision"]["reason"],
-                            run_id=run_id, judgment_round=counters["judgment_rounds"])
-                break
-
-            break
+            store.save_trial(trial)
 
         # Guarded temporary state cleanup AFTER all per-attempt verdicts are safely persisted.
         self._drop_states(trial, store=store, doc=store.load())
 
         run_dir = Path(attempt["run_dir"])
         result = read_json(run_dir / "result.json")
-        verdict = last_reflection["verdict"] if last_reflection is not None else postcheck(
-            trial, attempt, result, spec=spec, split=split, trials=store.trials(),
-        )
-        summary = last_summary or summarize_attempt(run_dir)
+        resolution = record["resolution"]
+        counters = record["counters"]
+        verdict = resolution["verdict"]
+        summary = resolution["summary"]
         run_id = make_run_id(store.campaign_id, trial["trial_id"], attempt["attempt"])
         trial_result = {
             "schema_version": 1, "run_id": run_id,
@@ -1394,17 +1415,18 @@ class AutoPilotService:
                 "early_stop": verdict.get("early_stop"),
             },
         )
-        store.save_trial(trial)
-        store.event("verdict", trial_id=trial["trial_id"], attempt=attempt["attempt"],
-                    run_id=run_id, judgment_round=counters["judgment_rounds"], **verdict,
-                    objective=(trial_result["metrics"] or {}).get(spec["objective"]["metric"]))
+        store.attempt_event_once("verdict", trial["trial_id"], attempt["attempt"], run_id=run_id,
+                                 judgment_round=counters["judgment_rounds"], **verdict,
+                                 objective=(trial_result["metrics"] or {}).get(spec["objective"]["metric"]))
         if verdict["status"] == "failed" and verdict.get("kind") == "oom":
             kb = self._knowledge_for(store, store.load())
             fact = kb.record_oom(spec["task"], trial["resolved_args"], evidence=str(run_dir),
                                  code_hash=trial.get("code_hash"))
-            store.event("note", source="memory", title="经验库新增显存不足记录", text=fact.get("fact"))
-        if last_reflection is not None and last_reflection["action"] == "derive_oom":
+            store.attempt_event_once("note", trial["trial_id"], attempt["attempt"], source="memory",
+                                     title="经验库新增显存不足记录", text=fact.get("fact"))
+        if record["decision"]["action"] == "derive_oom":
             self._derive_after_oom(store, trial)
+        store.save_trial(trial)
         if verdict["status"] == "failed" and verdict.get("kind") in ("nan", "diverged", "oom"):
             self._decision_point(store, None, f"failure:{verdict['kind']}:{trial['trial_id']}")
 
@@ -1441,7 +1463,7 @@ class AutoPilotService:
         return float(run_s or 0.0), wait_s
 
     def _evaluate_test_set(self, store: CampaignStore, ev: Evidence) -> bool:
-        """Score the baseline and the best configuration (every seed) on the held-out test split, once, at the end.
+        """Score the final recommendation, baseline, and screening diagnostics on the held-out split.
 
         The test set never takes part in ranking or confirmation; this is the final, independent check.
         """
@@ -1451,6 +1473,12 @@ class AutoPilotService:
         if others:
             key = ev.accuracy_key(others[0])
             groups["best"] = [t for t in ev.valid() if ev.accuracy_key(t) == key]
+        confirmation = reporter.confirmation(ev)
+        recommended = reporter.confirmation_trials(ev, confirmation["recommended"], confirmation["seeds"])
+        included = {t["trial_id"] for trials in groups.values() for t in trials}
+        extras = [t for t in recommended.values() if t["trial_id"] not in included]
+        if extras:
+            groups["recommended"] = extras
         items = []
         for group, trials in groups.items():
             for t in trials:
@@ -1784,41 +1812,16 @@ class AutoPilotService:
         ]
         if not state_targets:
             return
-        spec = (doc or {}).get("spec") or {}
-        if store is not None and spec:
-            actions_mod = _actions_module()
-            if actions_mod is not None and hasattr(actions_mod, "request_guarded_cleanup"):
-                actions_mod.request_guarded_cleanup(
-                    store, spec, target_kind="trial_states", targets=state_targets, source="executor",
-                    execute_fn=lambda _auth_targets: drop_states(trial),
-                )
-                return
-            check_fn = getattr(state_mod, "check_cleanup_authorization", None)
-            if check_fn is not None:
-                auth = check_fn(spec, target_kind="trial_states", targets=state_targets)
-                if not auth.get("authorized", True):
-                    self.request_irreversible_operation(
-                        store.campaign_id, operation="cleanup_trial_states",
-                        category="delete_or_overwrite",
-                        payload={"target_kind": "trial_states", "trial_id": trial["trial_id"],
-                                 "reason": auth.get("reason")},
-                        targets=auth.get("unauthorized_targets") or state_targets,
-                        source="executor",
-                    )
-                    return
-            else:
-                ret = spec.get("retention") or {}
-                if ret and (ret.get("cleanup_temp_states") is False or ret.get("confirmed_by_operator") is False
-                            or ret.get("preset") in ("keep_all", "require_confirmation")):
-                    self.request_irreversible_operation(
-                        store.campaign_id, operation="cleanup_trial_states",
-                        category="delete_or_overwrite",
-                        payload={"target_kind": "trial_states", "trial_id": trial["trial_id"],
-                                 "reason": "当前保留策略未授权自动清理临时 TrainingState"},
-                        targets=state_targets, source="executor",
-                    )
-                    return
-        drop_states(trial)
+        if store is None:
+            drop_states(trial)
+            return
+        from .actions import request_guarded_cleanup
+
+        spec = (doc or store.load())["spec"]
+        request_guarded_cleanup(
+            store, spec, target_kind="trial_states", targets=state_targets, source="executor",
+            execute_fn=lambda targets: len(state_mod.remove_deletion_targets(targets)),
+        )
 
     def _derive_after_oom(self, store, trial: dict) -> None:
         """E3: an OOM trial derives one trial with half the batch (disabled in controlled ablation mode)."""
@@ -1832,9 +1835,14 @@ class AutoPilotService:
                   "rationale": f"{trial['trial_id']} 显存不足：batch {trial['params'].get('batch')} → {delta['batch']}",
                   "expected": "不再 OOM；精度需重新评估"}
         phase = trial["phase"] if trial["phase"] in ("explore", "exploit") else "exploit"
-        record, check = self._admit(store, doc, phase=phase, params=params, delta=delta, origin=origin)
-        store.event("oom_derived", trial_id=trial["trial_id"], derived=record["trial_id"] if record else None,
-                    delta=delta, precheck=check)
+        record = next((t for t in store.trials() if (t.get("origin") or {}).get("strategy") == "rollback"
+                       and t["origin"].get("base_trial") == trial["trial_id"]), None)
+        if record is None:
+            record, check = self._admit(store, doc, phase=phase, params=params, delta=delta, origin=origin)
+        else:
+            check = record["precheck"]
+        store.attempt_event_once("oom_derived", trial["trial_id"], trial["attempts"][-1]["attempt"],
+                                 derived=record["trial_id"] if record else None, delta=delta, precheck=check)
 
     def _decision_point(self, store, ev, reason: str) -> None:
         """Hook for the LLM advisor (after the baseline, after explore batches, after OOM/NaN failures)."""
@@ -2003,7 +2011,10 @@ class AutoPilotService:
     def _prune_checkpoints(self, store: CampaignStore, ev: Evidence) -> None:
         """Keep the best models of the baseline and the top-k trials; unauthorized deletions generate a
         pending-confirmation item instead of deleting silently."""
-        ret = ev.spec.get("retention") or {}
+        try:
+            ret = state_mod.normalize_retention_policy(ev.spec.get("retention"))
+        except ValueError:
+            ret = state_mod.normalize_retention_policy("require_confirmation")
         keep_top_val = ret.get("keep_top_k", KEEP_TOP)
         keep_top = KEEP_TOP if keep_top_val is None else int(keep_top_val)
         keep = set()
@@ -2037,26 +2048,13 @@ class AutoPilotService:
         if not targets:
             return
 
-        def _delete_targets(auth_targets: list[dict]) -> int:
-            removed_dirs = 0
-            for item in auth_targets:
-                p = Path(item["path"])
-                if item.get("is_dir") or p.is_dir():
-                    shutil.rmtree(p, ignore_errors=True)
-                    removed_dirs += 1
-                else:
-                    p.unlink(missing_ok=True)
-            return removed_dirs
+        from .actions import request_guarded_cleanup
 
-        actions_mod = _actions_module()
-        if actions_mod is not None and hasattr(actions_mod, "request_guarded_cleanup"):
-            res = actions_mod.request_guarded_cleanup(
-                store, ev.spec, target_kind="checkpoints", targets=targets, keep_trial_ids=keep,
-                source="executor", execute_fn=_delete_targets,
-            )
-            removed = int(res.get("executed_count") or 0)
-        else:
-            removed = _delete_targets(targets)
+        res = request_guarded_cleanup(
+            store, ev.spec, target_kind="checkpoints", targets=targets, keep_trial_ids=keep, source="executor",
+            execute_fn=lambda items: len(state_mod.remove_deletion_targets(items)),
+        )
+        removed = res["executed_count"]
 
         if removed:
             store.event("note", source="executor", title="清理断点",

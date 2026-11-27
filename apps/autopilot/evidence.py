@@ -1327,7 +1327,8 @@ class Evidence:
 
     def valid(self, phase: str | None = None) -> list[dict]:
         return [t for t in self.trials if self._is_ranking_eligible(t)
-                and (phase is None or t.get("phase") == phase) and self.objective(t) is not None]
+                and (t.get("phase") != "reproduction" if phase is None else t.get("phase") == phase)
+                and self.objective(t) is not None]
 
     def finished(self) -> list[dict]:
         return [t for t in self.trials if t.get("status") == "done"]

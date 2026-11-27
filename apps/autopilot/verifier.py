@@ -1012,6 +1012,8 @@ def evaluate_reflection_step(
     budget_exhausted = False
     trial_slots_exhausted = False
     if budget_info is not None:
+        if budget_info.get("attempt_time_available") == 0:
+            budget_exhausted = True
         used_s = float(budget_info.get("run_s") or 0.0)
         wall_s = float(budget.get("wall_time_s") or 0.0)
         if wall_s > 0:

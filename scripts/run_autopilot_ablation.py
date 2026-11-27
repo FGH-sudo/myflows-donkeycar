@@ -29,13 +29,17 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from apps.autopilot.comparison import compare_campaigns, write_comparison
-from apps.autopilot.data import ensure_split
+from apps.autopilot.data import describe_split, ensure_split
 from apps.autopilot.files import write_json
 from apps.autopilot.memory import KnowledgeBase
-from apps.autopilot.provenance import code_state
+from apps.autopilot.provenance import code_state, file_hash
 from apps.autopilot.scheduler import budget_state
 from apps.autopilot.service import AutoPilotService
-from apps.autopilot.spec import build_paired_experiment, default_ablation_lr_grid, validate_spec
+from apps.autopilot.spec import (
+    build_paired_experiment,
+    default_ablation_lr_grid,
+    validate_spec,
+)
 from apps.console.jobs import JobManager
 from apps.console.presets import TRAIN_MODULE
 
@@ -53,33 +57,13 @@ def _compute_image_digest(repo_root: Path, *, max_samples: int, data: str | None
 
 
 def _create_initial_snapshot(autopilot_root: Path, snapshot_path: Path) -> dict:
+    if snapshot_path.is_file():
+        return {"snapshot_path": str(snapshot_path), "initial_sha256": file_hash(snapshot_path),
+                "fact_count": len(KnowledgeBase(snapshot_path).facts())}
     src_kb = KnowledgeBase(autopilot_root / "knowledge.jsonl")
     src_kb.ensure_seeded()
-    try:
-        if hasattr(src_kb, "create_snapshot"):
-            meta = dict(src_kb.create_snapshot(snapshot_path))
-            digest = meta.get("initial_sha256") or meta.get("sha256")
-            if digest:
-                meta.setdefault("initial_sha256", digest)
-                meta.setdefault("sha256", digest)
-            return meta
-    except Exception:
-        pass
-    snapshot_path.parent.mkdir(parents=True, exist_ok=True)
-    if src_kb.path.is_file():
-        snapshot_path.write_bytes(src_kb.path.read_bytes())
-    else:
-        snapshot_path.write_text("", encoding="utf-8")
-    from apps.autopilot.provenance import file_hash
-
-    return {
-        "source_path": str(src_kb.path),
-        "snapshot_path": str(snapshot_path),
-        "initial_sha256": file_hash(snapshot_path),
-        "fact_count": len(src_kb.facts()),
-        "created_unix_s": time.time(),
-    }
-
+    meta = src_kb.create_snapshot(snapshot_path)
+    return {**meta, "initial_sha256": meta["sha256"]}
 
 def _attach_provenance_extras(service: AutoPilotService, cid: str, *, img_digest: dict | None, snap_meta: dict | None) -> None:
     store = service.store(cid)
@@ -116,6 +100,53 @@ def _wait_campaign(service: AutoPilotService, cid: str, *, poll_s: float = 2.0, 
     raise TimeoutError(f"Campaign {cid} did not finish within {timeout_s:.0f}s")
 
 
+def _check_existing_campaign(service, requested: dict, image_digest: dict | None, snapshot: dict | None) -> None:
+    cid = requested["campaign_id"]
+    store = service.store(cid)
+    if not store.exists():
+        return
+    doc = store.load()
+    if doc["state"]["status"] in ("stopped", "failed", "stopping"):
+        raise ValueError(f"{cid} 已停止或失败，请为新实验选择新的 campaign ID")
+    spec = validate_spec(requested, service.repo_root)
+    old = validate_spec(doc["spec"], service.repo_root)
+
+    def protocol(value):
+        return {
+            **{k: v for k, v in value.items() if k not in ("title", "created_by", "fixed", "experiment", "retention")},
+            "fixed": {k: v for k, v in value["fixed"].items() if k != "split_file"},
+            "experiment": {k: v for k, v in value["experiment"].items() if k != "experience_snapshot"},
+            "retention": {k: v for k, v in value["retention"].items() if k != "confirmed_unix_s"},
+        }
+
+    if protocol(old) != protocol(spec):
+        raise ValueError(f"{cid} 的已存实验协议与本次请求不同")
+    fixed = spec["fixed"]
+    if fixed.get("split_file"):
+        split = describe_split(service.repo_root, fixed["split_file"], max_samples=fixed["max_samples"],
+                               data=fixed.get("data"))
+    else:
+        split = ensure_split(service.repo_root, service.root / "splits", max_samples=fixed["max_samples"],
+                             val_size=fixed["val_size"], split_seed=fixed["split_seed"], kind=fixed["split_kind"],
+                             test_size=fixed["test_size"], block_size=fixed["block_size"], data=fixed.get("data"))
+    prov = doc["state"].get("provenance") or {}
+    saved_split = prov.get("split") or {}
+    if any(not split.get(k) or saved_split.get(k) != split[k] for k in ("split_hash", "data_hash", "val_hash")):
+        raise ValueError(f"{cid} 的数据或划分指纹与本次请求不同")
+    saved_digest = saved_split.get("image_content_digest") or prov.get("image_content_digest")
+    if isinstance(saved_digest, dict):
+        saved_digest = saved_digest.get("digest")
+    if image_digest is None and saved_digest:
+        image_digest = _compute_image_digest(service.repo_root, max_samples=fixed["max_samples"], data=fixed.get("data"))
+    if (image_digest or saved_digest) and (not saved_digest or saved_digest != (image_digest or {}).get("digest")):
+        raise ValueError(f"{cid} 的图像内容与本次请求不同")
+    source = spec["experiment"].get("experience_snapshot")
+    if source or snapshot:
+        expected = file_hash(service.repo_root / source) if source else (snapshot or {}).get("initial_sha256")
+        if not expected or expected != (prov.get("experience_snapshot") or {}).get("initial_sha256"):
+            raise ValueError(f"{cid} 的初始经验快照与本次请求不同")
+
+
 def _run_service_campaigns(
     specs: list[dict],
     *,
@@ -128,23 +159,24 @@ def _run_service_campaigns(
     snap_meta: dict | None,
     per_campaign_timeout_s: float,
 ) -> list[dict]:
-    jobs = JobManager(console_root, repo_root, python=sys.executable, poll_interval_s=min(0.5, poll_s)).start()
-    service = AutoPilotService(
-        autopilot_root,
-        jobs=jobs,
-        repo_root=repo_root,
-        python=sys.executable,
-        module=module,
-        poll_s=poll_s,
-        record_environment=True,
-    ).start()
+    jobs = JobManager(console_root, repo_root, python=sys.executable, poll_interval_s=min(0.5, poll_s))
+    service = None
     results = []
     try:
+        service = AutoPilotService(
+            autopilot_root, jobs=jobs, repo_root=repo_root, python=sys.executable,
+            module=module, poll_s=poll_s, record_environment=True,
+        )
+        # Validate the whole batch before starting recovery or submitting its first arm.
+        for spec in specs:
+            _check_existing_campaign(service, spec, img_digest, snap_meta)
+        jobs.start()
+        service.start()
         for spec in specs:
             cid = spec["campaign_id"]
             if service.store(cid).exists():
                 existing = service.get_campaign(cid)
-                if existing["status"] in FINISHED:
+                if existing["status"] == "completed":
                     print(f"[skip] {cid} already {existing['status']}", flush=True)
                     results.append(existing)
                     continue
@@ -160,10 +192,15 @@ def _run_service_campaigns(
                 f"gpu={done['used'].get('gpu_run_s', done['used'].get('run_s', 0.0)):.1f}s",
                 flush=True,
             )
+            if done["status"] != "completed":
+                raise RuntimeError(f"{cid} 结束状态为 {done['status']}")
             results.append(done)
     finally:
-        service.shutdown()
-        jobs.shutdown()
+        try:
+            if service is not None:
+                service.shutdown()
+        finally:
+            jobs.shutdown()
     return results
 
 
@@ -350,9 +387,9 @@ def run_paired(args, kind: str) -> dict:
     img_digest = _compute_image_digest(repo_root, max_samples=args.max_samples)
     if args.experience_snapshot:
         snap_path = Path(args.experience_snapshot).resolve()
-        from apps.autopilot.provenance import file_hash
-
         digest = file_hash(snap_path)
+        if not digest:
+            raise ValueError(f"找不到初始经验快照：{snap_path}")
         snap_meta = {
             "source_path": str(snap_path),
             "snapshot_path": str(snap_path),
@@ -390,7 +427,10 @@ def run_paired(args, kind: str) -> dict:
         print(json.dumps(preview, ensure_ascii=False, indent=2))
         return preview
 
-    write_json(out_dir / "experiment_plan.json", {k: v for k, v in plan.items() if k != "campaigns"})
+    plan_path = out_dir / "experiment_plan.json"
+    saved_plan = {k: v for k, v in plan.items() if k != "campaigns"}
+    if plan_path.exists() and json.loads(plan_path.read_text(encoding="utf-8")) != saved_plan:
+        raise ValueError(f"输出目录已有不同的实验计划：{plan_path}")
     ordered_specs = [c["spec"] for c in plan["campaigns"]]
     _run_service_campaigns(
         ordered_specs,
@@ -403,6 +443,7 @@ def run_paired(args, kind: str) -> dict:
         snap_meta=snap_meta,
         per_campaign_timeout_s=float(plan["phase_budget"]["total_wall_time_s"]) + 600.0,
     )
+    write_json(plan_path, saved_plan)
     comp = compare_campaigns(autopilot_root, plan["manifest"], repo_root=repo_root)
     written = write_comparison(comp, out_dir, generate_figures=True)
     # Also persist under runs/autopilot/comparisons/<group_id>/ so the console UI can inspect it directly.

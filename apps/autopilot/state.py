@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import math
+import os
 import re
 import shutil
 import threading
@@ -30,6 +32,7 @@ from MyFlows.utils.checkpoint import (
     read_checkpoint_metadata,
     verify_training_state,
 )
+from apps.common.datasets import normalize as normalize_dataset
 
 from .files import read_json, write_json
 
@@ -747,12 +750,14 @@ def recover_unrecorded_dispatches(store, jobs) -> list[dict[str, Any]]:
             if not existing_attempt.get("dispatch_id"):
                 existing_attempt["dispatch_id"] = did
                 store.save_trial(trial)
+            if (ledger["dispatches"].get(did) or {}).get("job_id") == job["id"]:
+                continue
             bind_dispatch_job(
                 store.dir,
                 did,
                 job_id=job["id"],
                 run_dir=existing_attempt.get("run_dir") or job.get("run_dir") or str(store.attempt_dir(trial_id, attempt_no)),
-                status="submitted",
+                status=existing_attempt.get("status") or "submitted",
                 extra={"trial_id": trial_id, "attempt": attempt_no},
             )
             continue
@@ -792,6 +797,7 @@ def recover_unrecorded_dispatches(store, jobs) -> list[dict[str, Any]]:
             "cause": cause,
             "overrides": overrides,
             "code_hash": payload.get("code_hash") or trial.get("code_hash"),
+            "timeout_s": target.get("timeout_s") or trial.get("effective_timeout_s"),
             "adopted": True,
         }
         attempts.append(attempt)
@@ -849,40 +855,36 @@ def normalize_retention_policy(raw: dict[str, Any] | str | None, *, mode: str = 
     accepting aliases (``drop_trial_states_on_finish``, ``prune_checkpoints_on_finish``).
     """
     _ = mode  # reserved for mode-specific future defaults
-    if isinstance(raw, str):
-        preset = raw if raw in RETENTION_PRESETS else "keep_baseline_and_top_k"
-        base = copy.deepcopy(RETENTION_PRESETS[preset])
-        base["confirmed_unix_s"] = None
-        base["drop_trial_states_on_finish"] = base["cleanup_temp_states"]
-        base["prune_checkpoints_on_finish"] = base["prune_unranked_checkpoints"]
-        return base
-
-    raw_dict = dict(raw or {})
+    if raw is not None and not isinstance(raw, (str, dict)):
+        raise ValueError("retention 必须是 JSON 对象或预设名称")
+    raw_dict = {"preset": raw} if isinstance(raw, str) else (raw or {})
     preset_name = raw_dict.get("preset")
-    if isinstance(preset_name, str) and preset_name in RETENTION_PRESETS:
-        base = copy.deepcopy(RETENTION_PRESETS[preset_name])
-    else:
-        base = copy.deepcopy(RETENTION_PRESETS["keep_baseline_and_top_k"])
-
-    if "cleanup_temp_states" in raw_dict:
-        base["cleanup_temp_states"] = bool(raw_dict["cleanup_temp_states"])
-    elif "drop_trial_states_on_finish" in raw_dict:
-        base["cleanup_temp_states"] = bool(raw_dict["drop_trial_states_on_finish"])
-
-    if "prune_unranked_checkpoints" in raw_dict:
-        base["prune_unranked_checkpoints"] = bool(raw_dict["prune_unranked_checkpoints"])
-    elif "prune_checkpoints_on_finish" in raw_dict:
-        base["prune_unranked_checkpoints"] = bool(raw_dict["prune_checkpoints_on_finish"])
-
-    if "keep_baseline" in raw_dict:
-        base["keep_baseline"] = bool(raw_dict["keep_baseline"])
-    if "keep_top_k" in raw_dict:
-        val = raw_dict["keep_top_k"]
-        base["keep_top_k"] = None if val is None else max(0, int(val))
-    if "allow_overwrite_artifacts" in raw_dict:
-        base["allow_overwrite_artifacts"] = bool(raw_dict["allow_overwrite_artifacts"])
-    if "confirmed_by_operator" in raw_dict:
-        base["confirmed_by_operator"] = bool(raw_dict["confirmed_by_operator"])
+    if "preset" in raw_dict and (not isinstance(preset_name, str) or preset_name not in RETENTION_PRESETS):
+        raise ValueError(f"retention.preset 只能是 {', '.join(RETENTION_PRESETS)}")
+    base = copy.deepcopy(RETENTION_PRESETS[preset_name or "keep_baseline_and_top_k"])
+    aliases = {"cleanup_temp_states": "drop_trial_states_on_finish",
+               "prune_unranked_checkpoints": "prune_checkpoints_on_finish"}
+    flags = ("keep_baseline", "cleanup_temp_states", "prune_unranked_checkpoints",
+             "allow_overwrite_artifacts", "confirmed_by_operator", "require_confirmation_for_delete")
+    unknown = raw_dict.keys() - {"preset", "keep_top_k", "confirmed_unix_s", "label", "description",
+                                *flags, *aliases.values()}
+    if unknown:
+        raise ValueError(f"未知的保留策略字段：{', '.join(sorted(unknown))}")
+    for key in (*flags, *aliases.values()):
+        if key in raw_dict and type(raw_dict[key]) is not bool:
+            raise ValueError(f"retention.{key} 必须是布尔值")
+    for key in flags:
+        if key in raw_dict:
+            base[key] = raw_dict[key]
+        elif aliases.get(key) in raw_dict:
+            base[key] = raw_dict[aliases[key]]
+    for key, alias in aliases.items():
+        if key in raw_dict and alias in raw_dict and raw_dict[key] != raw_dict[alias]:
+            raise ValueError(f"retention.{key} 与 {alias} 的设置不一致")
+    keep_top = raw_dict.get("keep_top_k", base["keep_top_k"])
+    if keep_top is not None and (type(keep_top) is not int or not 0 <= keep_top <= 999):
+        raise ValueError("retention.keep_top_k 必须是 0～999 的整数或 null")
+    base["keep_top_k"] = keep_top
 
     # Infer preset name if custom flags were supplied without preset
     if not preset_name:
@@ -895,7 +897,10 @@ def normalize_retention_policy(raw: dict[str, Any] | str | None, *, mode: str = 
         else:
             base["preset"] = "keep_baseline_and_top_k"
 
-    base["confirmed_unix_s"] = raw_dict.get("confirmed_unix_s")
+    confirmed = raw_dict.get("confirmed_unix_s")
+    if confirmed is not None and (type(confirmed) not in (float, int) or not math.isfinite(confirmed) or confirmed < 0):
+        raise ValueError("retention.confirmed_unix_s 必须是非负时间戳或 null")
+    base["confirmed_unix_s"] = confirmed
     base["drop_trial_states_on_finish"] = base["cleanup_temp_states"]
     base["prune_checkpoints_on_finish"] = base["prune_unranked_checkpoints"]
     return base
@@ -913,7 +918,12 @@ def check_cleanup_authorization(
     ``target_kind``: ``"trial_states"`` | ``"checkpoints"`` | ``"data"`` | ``"artifact_overwrite"``.
     Each target dict may contain ``path``, ``trial_id``, ``attempt``, ``phase``, ``resume_only``, ``description``.
     """
-    policy = normalize_retention_policy(spec.get("retention"), mode=spec.get("mode", "dev"))
+    try:
+        policy = normalize_retention_policy(spec.get("retention"), mode=spec.get("mode", "dev"))
+    except ValueError:
+        # Old persisted configurations with invalid fields require explicit operator approval.
+        policy = normalize_retention_policy("require_confirmation")
+    auto_cleanup = policy["confirmed_by_operator"] and not policy.get("require_confirmation_for_delete")
     keep_ids = set(keep_trial_ids or ())
     authorized: list[dict[str, Any]] = []
     unauthorized: list[dict[str, Any]] = []
@@ -923,7 +933,7 @@ def check_cleanup_authorization(
         target = dict(item)
         tid = target.get("trial_id")
         if target_kind == "trial_states":
-            if policy["confirmed_by_operator"] and policy["cleanup_temp_states"]:
+            if auto_cleanup and policy["cleanup_temp_states"]:
                 authorized.append(target)
             else:
                 unauthorized.append(target)
@@ -932,7 +942,7 @@ def check_cleanup_authorization(
             protected_keep = tid is not None and tid in keep_ids
             resume_only = bool(target.get("resume_only"))
             if (
-                policy["confirmed_by_operator"]
+                auto_cleanup
                 and policy["prune_unranked_checkpoints"]
                 and (resume_only or (not protected_baseline and not protected_keep))
             ):
@@ -940,7 +950,7 @@ def check_cleanup_authorization(
             else:
                 unauthorized.append(target)
         elif target_kind == "artifact_overwrite":
-            if policy["confirmed_by_operator"] and policy["allow_overwrite_artifacts"]:
+            if auto_cleanup and policy["allow_overwrite_artifacts"]:
                 authorized.append(target)
             else:
                 unauthorized.append(target)
@@ -1007,7 +1017,8 @@ def classify_irreversible_request(
         }
 
     op = str(operation or "").strip().lower()
-    if op in ("delete_or_overwrite", "delete_data", "overwrite_data", "cleanup_states", "prune_checkpoints", "delete_checkpoint"):
+    if op in ("delete_or_overwrite", "delete_data", "overwrite_data", "cleanup_states", "cleanup_trial_states",
+              "cleanup_checkpoints", "prune_checkpoints", "delete_checkpoint"):
         return _result(
             "delete_or_overwrite",
             reason=payload.get("reason") or "请求删除或覆盖数据/检查点/状态目录，超出已确认自动清理范围",
@@ -1021,13 +1032,14 @@ def classify_irreversible_request(
             affected_fields=sorted(str(k) for k in payload.keys() if k != "reason"),
             linked=False,
         )
-    if op in ("change_objective_or_metric", "change_objective", "change_metric"):
+    if op in ("change_objective_or_metric", "change_objective", "change_metric", "update_objective", "update_metric"):
         return _result(
             "change_objective_or_metric",
             reason=payload.get("reason") or "请求更改评测指标、优化方向或评测口径",
             affected_fields=sorted(str(k) for k in (payload.get("objective") or payload).keys()),
         )
-    if op in ("modify_split_or_test", "modify_split", "change_split", "modify_test_set"):
+    if op in ("modify_split_or_test", "modify_split", "change_split", "update_split", "modify_test_set",
+              "update_dataset"):
         return _result(
             "modify_split_or_test",
             reason=payload.get("reason") or "请求改动数据集、样本范围或训练/验证/测试划分",
@@ -1202,19 +1214,119 @@ def build_impact_preview(
     }
 
 
+def normalize_deletion_targets(store, targets, *, kind: str | None = None, repo_root: Path | None = None,
+                               frozen: bool = False) -> list[dict[str, Any]]:
+    """Resolve and validate target paths before preview, or verify previously displayed absolute paths."""
+    if not isinstance(targets, list):
+        raise ValueError("删除目标必须是路径列表")
+    if not targets:
+        return []
+    campaign = store.dir.resolve()
+    data_root = None
+    if kind == "data":
+        if repo_root is None:
+            raise ValueError("删除数据需要已知的项目目录")
+        repo_root = repo_root.resolve()
+        data_root = repo_root / normalize_dataset(store.load()["spec"].get("fixed", {}).get("data"))
+        if data_root.resolve() != data_root:
+            raise ValueError("数据目录已被重定向")
+    normalized = {}
+    for item in targets:
+        raw_path = item.get("path") if isinstance(item, dict) else item
+        if not isinstance(raw_path, (str, Path)) or not str(raw_path).strip():
+            raise ValueError("每个删除目标必须有有效路径")
+        path = Path(raw_path)
+        if not path.is_absolute():
+            if path.anchor:
+                raise ValueError(f"删除目标需要完整路径：{raw_path}")
+            if frozen:
+                # Old requests executed relative paths from the process working directory.
+                path = Path.cwd() / path
+            elif data_root is not None:
+                from_repo = repo_root / path
+                path = from_repo if from_repo.is_relative_to(data_root) else data_root / path
+            else:
+                path = campaign / path
+        try:
+            resolved = path.resolve()
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise ValueError(f"无法解析删除目标：{raw_path}") from exc
+        if frozen and resolved != Path(os.path.abspath(path)):
+            raise ValueError(f"审批后的删除路径发生重定向：{raw_path}")
+
+        target = {**(item if isinstance(item, dict) else {}), "path": str(resolved)}
+        if data_root is not None:
+            if not resolved.is_relative_to(data_root):
+                raise ValueError(f"删除目标超出本 campaign 的数据目录：{raw_path}")
+        else:
+            trials_root = campaign / "trials"
+            parts = resolved.relative_to(trials_root).parts if resolved.is_relative_to(trials_root) else ()
+            under_attempt = len(parts) >= 3 and re.fullmatch(r"attempt-[1-9][0-9]*", parts[1]) is not None
+            if under_attempt:
+                store.trial_dir(parts[0])
+                target.update(trial_id=parts[0], attempt=int(parts[1].removeprefix("attempt-")))
+            required = {"trial_states": "states", "checkpoints": "checkpoints"}.get(kind)
+            if required is not None:
+                allowed = under_attempt and parts[2] == required
+            else:
+                allowed = under_attempt or (
+                    resolved != campaign / "report" and resolved.is_relative_to(campaign / "report")
+                )
+            if not allowed:
+                raise ValueError(f"删除目标超出本 campaign 的产物目录：{raw_path}")
+        normalized.setdefault(resolved, target)
+    return list(normalized.values())
+
+
+def remove_deletion_targets(targets: list[dict[str, Any]]) -> list[str]:
+    """Remove the canonical paths previously validated for this operation."""
+    removed = []
+    for target in targets:
+        path = Path(target["path"])
+        if path.resolve() != path:
+            raise ValueError(f"删除目标已被重定向：{path}")
+        if path.is_dir():
+            shutil.rmtree(path)
+            removed.append(str(path))
+        elif path.is_file():
+            path.unlink()
+            removed.append(str(path))
+    return removed
+
+
 def create_irreversible_pending(
     store,
     *,
     category: str,
     operation: str,
     payload: dict[str, Any],
-    impact_preview: dict[str, Any],
+    impact_preview: dict[str, Any] | None = None,
+    targets: list | None = None,
+    repo_root: Path | None = None,
     source: str = "system",
     precheck: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Create a pending-confirmation entry in ``state['pending']`` for an irreversible operation."""
     if category not in IRREVERSIBLE_CATEGORIES:
         raise ValueError(f"未知不可逆操作类别：{category}")
+
+    deletion_paths = None
+    if category == "delete_or_overwrite":
+        kind = payload.get("target_kind")
+        if kind is not None and not isinstance(kind, str):
+            raise ValueError("target_kind 必须是字符串")
+        if kind is None and operation in ("delete_data", "overwrite_data"):
+            kind = "data"
+        raw_targets = targets if targets is not None else payload.get("targets", payload.get("delete_targets", []))
+        targets = normalize_deletion_targets(store, raw_targets, kind=kind, repo_root=repo_root)
+        deletion_paths = [t["path"] for t in targets]
+        payload = {k: v for k, v in payload.items() if k not in ("targets", "delete_targets", "trial")}
+        payload.update(target_kind=kind, targets=[{"path": path} for path in deletion_paths])
+        impact_preview = None
+    if impact_preview is None:
+        impact_preview = build_impact_preview(
+            category, campaign_doc=store.load(), payload=payload, targets=targets, operation=operation,
+        )
 
     created_item: dict[str, Any] = {}
     is_duplicate = False
@@ -1251,6 +1363,8 @@ def create_irreversible_pending(
             "status": "pending_confirmation",
             "created_unix_s": time.time(),
         }
+        if deletion_paths is not None:
+            item["approved_deletion_paths"] = deletion_paths
         pending.append(item)
         created_item = dict(item)
 

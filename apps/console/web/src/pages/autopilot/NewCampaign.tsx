@@ -81,7 +81,7 @@ type FormValues = CampaignSpec & {
   confirm_seeds?: (string | number)[]
   retention_preset?: RetentionPresetKey
   retention_keep_baseline?: boolean
-  retention_keep_top_k?: number
+  retention_keep_top_k?: number | null
   retention_cleanup_temp_states?: boolean
   retention_prune_unranked_checkpoints?: boolean
   retention_confirmed_by_operator?: boolean
@@ -260,7 +260,7 @@ export default function NewCampaign() {
     form.setFieldsValue({
       retention_preset: preset,
       retention_keep_baseline: cfg.keep_baseline,
-      retention_keep_top_k: cfg.keep_top_k ?? 2,
+      retention_keep_top_k: cfg.keep_top_k,
       retention_cleanup_temp_states: cfg.cleanup_temp_states,
       retention_prune_unranked_checkpoints: cfg.prune_unranked_checkpoints,
       retention_confirmed_by_operator: cfg.confirmed_by_operator,
@@ -311,7 +311,7 @@ export default function NewCampaign() {
       retention: {
         preset: v.retention_preset ?? 'keep_baseline_and_top_k',
         keep_baseline: v.retention_keep_baseline ?? true,
-        keep_top_k: v.retention_keep_top_k ?? 2,
+        keep_top_k: v.retention_keep_top_k === undefined ? 2 : v.retention_keep_top_k,
         cleanup_temp_states: v.retention_cleanup_temp_states ?? true,
         prune_unranked_checkpoints: v.retention_prune_unranked_checkpoints ?? true,
         confirmed_by_operator: v.retention_confirmed_by_operator ?? true,
@@ -353,7 +353,7 @@ export default function NewCampaign() {
       retention: {
         preset: v.retention_preset ?? 'keep_baseline_and_top_k',
         keep_baseline: presetRet?.keep_baseline ?? true,
-        keep_top_k: presetRet?.keep_top_k ?? 2,
+        keep_top_k: presetRet ? presetRet.keep_top_k : 2,
         cleanup_temp_states: presetRet?.cleanup_temp_states ?? true,
         prune_unranked_checkpoints: presetRet?.prune_unranked_checkpoints ?? true,
         confirmed_by_operator: Boolean(v.retention_confirmed_by_operator),
@@ -919,7 +919,7 @@ export default function NewCampaign() {
                   </Col>
                   <Col xs={12} md={6}>
                     <Form.Item name="retention_keep_top_k" label="保留前 K 名模型">
-                      <InputNumber min={0} max={999} style={{ width: '100%' }} />
+                      <InputNumber min={0} max={999} placeholder="全部保留" style={{ width: '100%' }} />
                     </Form.Item>
                   </Col>
                   <Col xs={12} md={6}>
