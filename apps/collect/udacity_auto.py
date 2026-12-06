@@ -1,14 +1,13 @@
 """Collect a data set from the Udacity simulator with nobody at the wheel.
 
-The simulator's own way to get data is a person driving in training mode. In autonomous mode it only sends the
-centre camera and the speed, so the expert here drives by the picture (``apps.collect.vision``): it follows the
-road it sees, holds a target speed, and its steering is the label of each frame. Steering disturbances make the
-car drift so that the set also shows the way back to the centre.
+In autonomous mode the simulator sends a centre-camera image and measured speed. The vision expert labels each
+frame with steering and target speed. A speed range enables adaptive pacing on straights and bends. Optional
+steering disturbances add examples of returning to the centre of the lane.
 
-    python -m apps.collect.udacity_auto --name udacity-lake-001 --frames 6000
+    python -m apps.collect.udacity_auto --name lake-variable-001 --speed-range 12 25 --frames 24000
 
-starts the simulator, enters autonomous mode by itself and restarts the scene between episodes (Windows; see
-``apps.sim.udacity_launcher``). ``--sim remote`` uses a simulator that is already in autonomous mode, ``--sim
+starts the simulator, enters autonomous mode and restarts the scene between episodes on Windows
+(``apps.sim.udacity_launcher``). ``--sim remote`` uses a simulator that is already in autonomous mode, ``--sim
 fake`` the protocol stand-in (``apps.sim.udacity_fake``) for a dry run without the Unity build.
 
 The set is a tub under ``runs/datasets/<name>`` that ``python -m apps.train --data runs/datasets/<name>
@@ -23,6 +22,7 @@ import argparse
 from contextlib import contextmanager
 import csv
 import json
+import statistics
 from pathlib import Path
 import random
 import sys
@@ -30,7 +30,7 @@ import sys
 from apps.common.datasets import COLLECTED_ROOT, DATASET_ID, TubWriter, label_summary
 from apps.eval.simulator import ROOT, guarded_worker, write_json
 
-from .policy import Perturbation, SpeedHold, clip, finite, finite_float
+from .policy import CornerSpeed, DrivingSpeedHold, Perturbation, SpeedHold, clip, finite, finite_float
 from .recorder import EXTRA_FIELDS, Limits, Step, collect, recover_logs, summarize, write_report
 from .vision import RoadFinder, RoadFinderSettings, VisionExpert
 
@@ -40,11 +40,12 @@ IMAGE_SIZE = "80x160"  # H x W the trainer should resize the 160 x 320 camera to
 class VisionPilot:
     """The camera expert, its disturbances, the speed controller and the rules that end an episode."""
 
-    def __init__(self, finder: RoadFinder, expert: VisionExpert, speed: SpeedHold, perturbation: Perturbation, *,
+    def __init__(self, finder: RoadFinder, expert: VisionExpert, speed: SpeedHold | DrivingSpeedHold, perturbation: Perturbation, *,
                  lost_frames: int = 20, stuck_s: float = 4., warmup_frames: int = 15, label_lateral: float = .9,
                  perturb_lateral: float = .4, on_unread=None, learner=None, learner_limit: float = .12,
-                 learner_lateral: float = .3):
+                 learner_lateral: float = .3, corner_speed: CornerSpeed | None = None):
         self.finder, self.expert, self.speed, self.perturbation = finder, expert, speed, perturbation
+        self.corner_speed = corner_speed
         self.lost_frames, self.stuck_s, self.warmup_frames = int(lost_frames), float(stuck_s), int(warmup_frames)
         self.label_lateral, self.perturb_lateral = float(label_lateral), float(perturb_lateral)
         self.on_unread = on_unread  # called with (episode, frame, picture) for every picture the finder cannot read
@@ -58,6 +59,8 @@ class VisionPilot:
         self.episodes += 1
         self.finder.reset()
         self.speed.reset()
+        if self.corner_speed is not None:
+            self.corner_speed.reset()
         self.perturbation.reset(now)
         self.frame = self.lost = 0
         self.slow_since = None
@@ -75,14 +78,22 @@ class VisionPilot:
         else:
             self.slow_since = None
         view = self.finder(observation)
+        desired_speed = self.speed.target
+        if self.corner_speed is not None:
+            desired_speed = self.corner_speed.update(view, width=observation.shape[1], calibrated=self.finder.ready,
+                                                    edge=self.finder.jumps, now=now)
+            self.speed.set_target(desired_speed, speed)
         if not view.found:
             self.lost += 1
             if self.on_unread is not None:
                 self.on_unread(self.episodes, self.frame, observation)
             if self.lost >= self.lost_frames:
                 return Step(stop="road_lost")
-            # Coast on the last command; a frame the expert cannot read gets no label.
-            return Step(label=None, steering=self.last_steering, throttle=0., speed=speed)
+            # Maintain steering across a brief miss. Sustained loss suppresses acceleration.
+            throttle = self.speed(speed, now) if self.corner_speed is not None else 0.
+            if self.corner_speed is not None and self.corner_speed.confidence < .4:
+                throttle = min(0., throttle)
+            return Step(label=None, steering=self.last_steering, throttle=throttle, speed=speed)
         self.lost = 0
         label = self.expert(view)
         # Frames count once the finder has taken the distance to keep; before that every position reads as zero.
@@ -99,7 +110,10 @@ class VisionPilot:
         intervened = False
         command = label
         if self.learner is not None:
-            learned = finite(self.learner(observation))
+            if callable(self.learner):
+                learned = finite(self.learner(observation))
+            else:
+                learned = finite(self.learner.predict(observation, speed)[0])
             if learned is None:
                 raise ValueError("learner returned nonfinite steering")
             learned = clip(learned)
@@ -108,8 +122,10 @@ class VisionPilot:
             command = label if intervened else learned
         self.last_steering = clip(command + offset)
         store = warm and abs(view.lateral) <= self.label_lateral
-        return Step(label=label if store else None, steering=self.last_steering, throttle=self.speed(speed, now),
-                    error=view.lateral, speed=speed, offset=offset, learner=learned, intervened=intervened)
+        throttle = self.speed(speed, now)
+        return Step(label=label if store else None, steering=self.last_steering, throttle=throttle,
+                    error=view.lateral, speed=speed, offset=offset, learner=learned, intervened=intervened,
+                    extra={"collect/target_speed_mph": desired_speed, "collect/applied_target_mph": self.speed.target})
 
 
 def write_driving_log(directory: Path) -> int:
@@ -127,6 +143,32 @@ def write_driving_log(directory: Path) -> int:
                              "" if record.get("sim/speed") is None else f"{record['sim/speed']:.4f}"])
             rows += 1
     return rows
+
+
+def summarize_speeds(directory: Path, summary: dict) -> None:
+    """Check original frames, including any restored by a previous collection session."""
+    measured, targets = [], []
+    invalid = 0
+    with (directory / "catalog_generated.catalog").open(encoding="utf-8") as catalog:
+        for line in catalog:
+            record = json.loads(line)
+            if record.get("collect/mirrored"):
+                continue
+            speed = finite(record.get("sim/speed"))
+            target = finite(record.get("collect/target_speed_mph"))
+            if speed is None or target is None or target <= 0:
+                invalid += 1
+            else:
+                measured.append(speed)
+                targets.append(target)
+    spans = [min(targets), max(targets)] if targets else []
+    passed = not invalid and bool(spans) and spans[0] < spans[1]
+    summary["speed_mph"] = {"originals": len(measured), "target_range": spans,
+                            "observed_range": [min(measured), max(measured)] if measured else [],
+                            "observed_mean": statistics.fmean(measured) if measured else None}
+    summary["checks"].append({"name": "variable_speed_targets", "ok": passed,
+                              "detail": f"target range {spans} mph, {invalid} invalid original frames"})
+    summary["accepted"] = summary["accepted"] and passed
 
 
 @contextmanager
@@ -160,7 +202,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--resume", action="store_true", help="recover and append to this existing data set")
     parser.add_argument("--wall-s", type=finite_float, default=3600., help="stop collecting after this many seconds")
     parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--speed", type=finite_float, default=12., help="target speed in mph")
+    speeds = parser.add_mutually_exclusive_group()
+    speeds.add_argument("--speed", type=finite_float, default=12., help="fixed target speed in mph")
+    speeds.add_argument("--speed-range", nargs=2, type=finite_float, metavar=("MIN", "MAX"),
+                        help="adapt the expert target to the road ahead, in mph (e.g. 12 25)")
     parser.add_argument("--learner", help="model to drive while the visual expert labels and intervenes on disagreement")
     parser.add_argument("--learner-config", help="training config.json if --learner is a checkpoint")
     parser.add_argument("--learner-limit", type=finite_float, default=.12, help="largest learner/expert steering disagreement before intervention")
@@ -203,6 +248,7 @@ def main(argv=None, *, root=ROOT):
     if args.chroma_tolerance <= 0 or not 0 <= args.horizon < 160 - args.hood_rows - 5 or not 0 < args.hood_rows < 80:
         parser.error("road finder settings do not fit the 160-row camera")
     try:
+        corner_speed = CornerSpeed(*args.speed_range) if args.speed_range else None
         VisionExpert(args.far_gain, args.near_gain)
         Perturbation(random.Random(0), interval_s=args.perturb_interval_s, frames=args.perturb_frames,
                      magnitude=args.perturb_magnitude)
@@ -239,11 +285,12 @@ def main(argv=None, *, root=ROOT):
         cv2.imwrite(str(unread / name), cv2.cvtColor(picture, cv2.COLOR_RGB2BGR))
         kept.append(name)
 
-    pilot = VisionPilot(RoadFinder(settings), VisionExpert(args.far_gain, args.near_gain), SpeedHold(args.speed),
+    speed_hold = DrivingSpeedHold(corner_speed.minimum) if corner_speed else SpeedHold(args.speed)
+    pilot = VisionPilot(RoadFinder(settings), VisionExpert(args.far_gain, args.near_gain), speed_hold,
                         Perturbation(rng, interval_s=args.perturb_interval_s, frames=args.perturb_frames,
                                      magnitude=args.perturb_magnitude, enabled=not args.no_perturb),
                         on_unread=keep_unread if args.keep_unread > 0 else None,
-                        learner_limit=args.learner_limit, learner_lateral=args.learner_lateral)
+                        learner_limit=args.learner_limit, learner_lateral=args.learner_lateral, corner_speed=corner_speed)
     limits = Limits(frames=args.frames, episode_s=args.episode_s, max_episodes=args.max_episodes, wall_s=args.wall_s)
     collection = {key: value for key, value in vars(args).items()
                   if key not in ("worker", "sim", "name", "keep_unread", "learner", "learner_config", "resume")}
@@ -253,6 +300,12 @@ def main(argv=None, *, root=ROOT):
             "image_size": IMAGE_SIZE,
             "expert": {"kind": "vision_road_following", "far_gain": args.far_gain, "near_gain": args.near_gain},
             "collection": collection, "code": code_state(ROOT)}
+    speed_description = f"固定 {args.speed:g} mph"
+    if corner_speed:
+        collection["speed"] = None
+        meta["expert"]["speed_policy"] = {"kind": "preview", "version": 2, "range_mph": args.speed_range,
+                                          "controller": DrivingSpeedHold.controller}
+        speed_description = f"随弯道变化的 {corner_speed.minimum:g}–{corner_speed.maximum:g} mph"
     item = None
     if args.learner:
         from apps.eval.closed_loop import model_manifest, model_predictor
@@ -294,12 +347,14 @@ def main(argv=None, *, root=ROOT):
         if ended_early:
             print(f"collection ended early: {ended_early}", flush=True)
         summary = summarize(episodes, label_summary(writer.angles), target_frames=args.frames, ended_early=ended_early)
+        if corner_speed:
+            summarize_speeds(out, summary)
         summary["perturbation_pulses"] = pilot.perturbation.pulses
         summary["unread_pictures_kept"] = len(kept)
         meta = writer.close(summary=summary)
     write_driving_log(out)
     write_report(out, title="Udacity 模拟器自动采集", error_name="横向位置估计", meta=meta, episodes=episodes,
-                 intro=f"环境 {meta['environment']}，目标速度 {args.speed} mph。专家只看前视图像：以车前路面颜色为参考，在各扫描行找出路面两侧的边缘点，"
+                 intro=f"环境 {meta['environment']}，目标速度为{speed_description}。专家以前视图像中的路面颜色为参考，在各扫描行找出路面两侧的边缘点，"
                        "用平地车道模型拟合出两条边缘、航向和弯度；行驶线与右边缘平行，间距取车辆落稳后头 12 帧的中位数。"
                        "扰动只在连续读路稳定时施加（过桥、边缘切换和读不出路面之后不加）。"
                        f"转向按行驶线在前方与近处的偏移给出（far_gain={args.far_gain}，near_gain={args.near_gain}），标签是它在该帧的转向输出。"

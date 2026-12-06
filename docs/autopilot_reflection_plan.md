@@ -21,7 +21,7 @@
 
 - **回滚已有真实样例。** `e3-rollback-demo/t003` 第一次尝试在第 30 步检测到 loss 爆炸，记录的异常起点是第 1 步。系统回到第 0 步，将学习率从 5.0 降至 0.5，第二次尝试通过校验。第一次尝试的进程退出码为 0，足见复核还需读取 loss 和在线停止原因。它也是首个回放样本。[本机 trial 记录](../runs/autopilot/e3-rollback-demo/trials/t003/trial.json)
 - **调参有基线，算法间的收益仍待测。** `formal-full-002` 用分层候选策略执行了 13 个 trial。候选在共同确认种子 2、3、4 上的验证转向 MAE 减去人工基线为 **+0.00033 ± 0.02665**（配对差的均值 ± 样本标准差），原实验保留人工基线。另有独立的 `tpe-demo` 已跑通 TPE。两次 campaign 的预算和条件各异。[正式调优报告](experiments/semester_2026_fall/autopilot/formal-full-002/report.md) · [本机 TPE 配置与状态](../runs/autopilot/tpe-demo/campaign.json)
-- **驾驶闭环已有独立证据。** Route B 的 w24 模型在 Udacity Lake、12 mph 下跑满 360.04 秒，记录到 0 次越界。当前 AutoPilot 也已接入可选的结束后闭环评测。本轮可用它复核最终模型，搜索时仍以固定验证集的转向 MAE 选模。[Route B 闭环报告](experiments/semester_2026_fall/route_b_driving/README.md)
+- **驾驶闭环评测接口已就绪。** 当前 AutoPilot 已接入可选的结束后闭环评测。本轮可用它复核最终模型，搜索时仍以固定验证集的转向 MAE 选模。
 
 ## 2. 开发顺序和交付物
 

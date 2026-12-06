@@ -507,8 +507,11 @@ function TrainingForm({
   const [submitting, setSubmitting] = useState(false)
   const [parallelKey, setParallelKey] = useState('none/none')
   // A collected set may recommend an input size (the Udacity camera is 160x320; 80x160 keeps its aspect ratio).
-  const pickDataset = (data?: string) =>
-    form.setFieldValue('image_size', datasets.find((d) => d.data === data)?.image_size ?? undefined)
+  const pickDataset = (data?: string) => {
+    const selected = datasets.find((d) => d.data === data)
+    form.setFieldValue('image_size', selected?.image_size ?? undefined)
+    form.setFieldValue('learn_speed', Boolean(selected?.variable_speed_targets))
+  }
   const [workers, setWorkers] = useState(2)
   const [distributed, transport] = parallelKey.split('/')
   const parallel = distributed !== 'none'
@@ -648,6 +651,14 @@ function TrainingForm({
                   ]} />
                 </Form.Item>
               </Col>
+              {selectedDataset?.variable_speed_targets && (
+                <Col xs={24} sm={12} md={8}>
+                  <Form.Item name="learn_speed" label="同时学习目标车速" valuePropName="checked"
+                    tooltip="在每帧图像中加入实测车速，由专家的目标速度监督纵向输出">
+                    <Switch />
+                  </Form.Item>
+                </Col>
+              )}
               <Col xs={24} sm={12} md={8}>
                 <Form.Item name="max_samples" label="样本数（0 = 全量）">
                   <InputNumber min={0} style={{ width: '100%' }} />

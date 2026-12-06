@@ -327,6 +327,7 @@ export interface DatasetInfo {
   default: boolean
   frames: number
   ready: boolean
+  variable_speed_targets?: boolean
   status?: string | null
   accepted?: boolean | null
   environment: string | null

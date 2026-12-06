@@ -39,6 +39,24 @@ def checkpoint_score_to_loss(score: float | None) -> float | None:
     return -value if value < 0.0 else value
 
 
+def load_rgb_steering_weights(model, source, initial_target: float) -> None:
+    """Initialize four-channel driving from RGB; exactly preserve the steering function at step zero."""
+    import MyFlows as ms
+    from MyFlows.core.device import xp
+
+    kernel = model.stem_conv.kernel
+    expanded = xp.zeros_like(kernel.value)
+    # Let the regular loader validate and restore every original parameter and BN buffer at its native shape.
+    kernel.value = expanded[:, :3].copy()
+    try:
+        ms.load_checkpoint([model], None, source)
+        expanded[:, :3] = kernel.value
+    finally:
+        kernel.value = expanded
+    model.fc_W.value[:, 1] = 0.
+    model.fc_b.value[1] = initial_target
+
+
 def saved_best_loss(best_base: Path) -> float | None:
     """续训时的最佳 loss：取最佳模型自己记录的分数，没有最佳模型时为 None。
 

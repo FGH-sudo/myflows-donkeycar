@@ -10,7 +10,8 @@
 | [final_report.md](final_report.md) | 最终报告：系统设计、测试过程与结果、各项实验、跨框架复测、限制与后续工作 | 2026-11-09 |
 | [test_plan.md](test_plan.md) | 测试计划：B1–B7、E1–E3、第三阶段与无人值守采集各项对应的测试、命令、频率、通过标准与证据位置 | 2026-11-17 |
 | [第三阶段实验](experiments/semester_2026_fall/) | monitoring、transfer、frameworks、closed_loop、classification、operators、autopilot、e2_transfer 下各次运行的报告 | 2026-11-05～11-09 |
-| [无人值守采集与两个模拟器的闭环](experiments/semester_2026_fall/auto_collection/README.md) | 两个模拟器的采集、训练、闭环和部署；真实 AutoPilot 联调；Udacity 长片段卡住的失败证据 | 2026-11-17 |
+| [无人值守采集与两个模拟器的闭环](experiments/semester_2026_fall/auto_collection/README.md) | DonkeySim 自动采集与闭环，以及 Udacity 模拟器接入、视觉专家与采集工程实现说明 | 2026-11-17 |
+| [Udacity 湖区两阶段变速模型评测](experiments/semester_2026_fall/auto_collection/udacity-two-stage-20261206.md) | 新模型的权重来源、原图与镜像测试、三次 240 秒驾驶和 FastAPI 复测 | 2026-12-06 |
 | [stage1_cuda_ps_spec.md](stage1_cuda_ps_spec.md) | CUDA 卷积/池化、CPU PS、Nsight 的实现约定与验收 | v0.2 已交付（2026-09-05） |
 | [stage1_distributed_gpu_spec.md](stage1_distributed_gpu_spec.md) | 同步 PS、Ring AllReduce、GPU Worker 与同条件评测 | v0.3 已交付（2026-09-19），ResNet 严格轨迹项未通过 |
 | [PS / Ring 双任务实测报告（优化版主结果）](experiments/semester_2026_fall/distributed_gpu/20260919_optimized/README.md) | MNIST、ResNet18 道路任务；PS/Ring gRPC/protobuf 优化对照、课件表、逐 epoch 数据、Nsight 与验收边界；第四周汇报 PPT 为本地文件，不纳入 Git | 2026-09-19：56 个正式档案、42 次性能重复、204 项回归；保留 ResNet 严格轨迹超差说明 |

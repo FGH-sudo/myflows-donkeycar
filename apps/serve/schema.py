@@ -34,7 +34,8 @@ def parse_prediction_outputs(outputs: Any, model_type: str = "regression") -> di
   if values:
     result["angle"] = float(values[0])
   if len(values) >= 2:
-    result["throttle"] = float(values[1])
+    key = "target_speed_mph" if result["model_type"] == "steering_speed" else "throttle"
+    result[key] = float(values[1])
   return result
 
 
@@ -53,6 +54,8 @@ class PredictionResult:
   device: str | None = None
   angle: float | None = None
   throttle: float | None = None
+  target_speed_mph: float | None = None
+  speed_range_mph: list[float] | None = None
   class_id: int | None = None
   confidence: float | None = None
   raw: dict[str, Any] | None = None
@@ -81,6 +84,8 @@ class PredictionResult:
         "outputs": list(self.outputs),
         "angle": self.angle,
         "throttle": self.throttle,
+        "target_speed_mph": self.target_speed_mph,
+        "speed_range_mph": self.speed_range_mph,
         "class_id": self.class_id,
         "confidence": self.confidence,
         "latency_ms": self.latency_ms,
@@ -107,6 +112,8 @@ _RESULT_FIELDS = {
     "device",
     "angle",
     "throttle",
+    "target_speed_mph",
+    "speed_range_mph",
     "class_id",
     "confidence",
     "raw",

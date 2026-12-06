@@ -42,11 +42,11 @@ class GrpcInferenceClient:
     def close(self) -> None:
         self.channel.close()
 
-    def predict_image(self, image_path: str | Path) -> PredictionResult:
+    def predict_image(self, image_path: str | Path, *, speed_mph: float | None = None) -> PredictionResult:
         rgb = self._read_rgb(image_path)
-        return self.predict_array(rgb)
+        return self.predict_array(rgb, speed_mph=speed_mph)
 
-    def predict_array(self, rgb: np.ndarray) -> PredictionResult:
+    def predict_array(self, rgb: np.ndarray, *, speed_mph: float | None = None) -> PredictionResult:
         if rgb.ndim != 3 or rgb.shape[2] != 3:
             raise ValueError(f"expect RGB image with shape HxWx3, got {rgb.shape}")
         h, w, c = rgb.shape
@@ -56,6 +56,8 @@ class GrpcInferenceClient:
             height=h,
             channels=c,
         )
+        if speed_mph is not None:
+            req.speed_mph = float(speed_mph)
         start = time.perf_counter()
         resp = self.stub.Predict(req, timeout=self.timeout)
         latency_ms = (time.perf_counter() - start) * 1000.0
@@ -64,6 +66,7 @@ class GrpcInferenceClient:
             model_type=resp.model_type or "regression",
             latency_ms=round(latency_ms, 3),
             input_shape=[int(h), int(w), int(c)],
+            speed_range_mph=list(resp.speed_range_mph) or None,
         )
 
     @staticmethod

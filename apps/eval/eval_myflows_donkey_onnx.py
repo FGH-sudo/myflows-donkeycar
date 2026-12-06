@@ -33,8 +33,9 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from apps.common.donkey_data import load_donkey_index
-from apps.common.image_preprocess import crop_rgb, format_roi_crop, imread_nchw, parse_roi_crop, read_rgb
+from apps.common.donkey_data import load_donkey_index, load_speed_index
+from apps.common.image_preprocess import (SPEED_SCALE_KEY, SPEED_SCALE_MPH, crop_rgb, format_roi_crop,
+                                          imread_nchw, parse_roi_crop, read_rgb, with_speed_channel)
 from apps.common.splits import select_saved_split
 from tools.device_runtime import create_ort_inference_session, print_ort_device
 
@@ -91,33 +92,28 @@ def main() -> None:
     if not checkpoint_path.is_file():
         raise SystemExit(f"ONNX 不存在: {checkpoint_path}")
 
-    index = load_donkey_index(
-        data_dir,
-        fixed_throttle=args.fixed_throttle,
-        angle_scale=1.0,
-        catalog_name=args.catalog,
-        force_fixed_throttle=bool(args.force_fixed_throttle),
-    )
-    if not index:
-        raise SystemExit("未找到带 cam/image_array 的 tub 行")
-    if args.split_file:
-        index = select_saved_split(index, (ROOT / args.split_file).resolve(), args.split, sample_seed=args.sample_seed)
-        print(f"[split] file={(ROOT / args.split_file).resolve()} split={args.split} samples={len(index)}")
-        if not index:
-            raise SystemExit(f"split {args.split!r} 为空")
-    if args.max_samples and args.max_samples > 0:
-        index = index[: args.max_samples]
-
-    first_p = data_dir / index[0][0]
-    first_rgb = read_rgb(first_p)
-    h0, w0 = first_rgb.shape[:2]
-    w, h = w0, h0
+    def evaluation_rows(learn_speed):
+        if learn_speed:
+            rows = load_speed_index(data_dir, args.catalog)
+        else:
+            rows = load_donkey_index(data_dir, args.fixed_throttle, 1., args.catalog,
+                                     force_fixed_throttle=bool(args.force_fixed_throttle))
+        if args.split_file:
+            rows = select_saved_split(rows, (ROOT / args.split_file).resolve(), args.split, sample_seed=args.sample_seed)
+            print(f"[split] file={(ROOT / args.split_file).resolve()} split={args.split} samples={len(rows)}")
+        if not rows:
+            raise SystemExit(f"没有可评估的样本：{args.split}")
+        return rows[:args.max_samples] if args.max_samples > 0 else rows
 
     def _run_eval(model_path: Path, label: str) -> dict:
         sess, providers = create_ort_inference_session(model_path, args.device)
         if label == "FP32":
             print_ort_device(providers, args.device)
         meta = sess.get_modelmeta().custom_metadata_map or {}
+        speed_scale = float(meta[SPEED_SCALE_KEY]) if SPEED_SCALE_KEY in meta else None
+        index = evaluation_rows(speed_scale is not None)
+        first_rgb = read_rgb(data_dir / index[0][0])
+        h, w = first_rgb.shape[:2]
         roi_crop = cli_roi_crop if has_cli_roi_crop else parse_roi_crop(meta.get("myflows.roi_crop"))
         input_name = sess.get_inputs()[0].name
         input_type = sess.get_inputs()[0].type
@@ -144,6 +140,7 @@ def main() -> None:
         angle_se = 0.0
         angle_ae = 0.0
         throttle_se = 0.0
+        speed_ae = hold_current_ae = 0.0
         sign_correct = 0
         sign_total = 0
         near_zero_true_total = 0
@@ -161,12 +158,18 @@ def main() -> None:
             if len(bi) < B:
                 bi = bi + [bi[-1]] * (B - len(bi))
 
-            x_batch = np.zeros((B, 3, image_h, image_w), dtype=dtype)
+            x_batch = np.zeros((B, 4 if speed_scale is not None else 3, image_h, image_w), dtype=dtype)
             y = np.zeros((B, 2), dtype=np.float64)
 
-            for r, (rel, a_true, t_true) in enumerate(bi):
+            for r, (rel, a_true, t_true, *measured) in enumerate(bi):
                 p = data_dir / rel
-                x_batch[r] = imread_nchw(p, (image_w, image_h), dtype=dtype, roi_crop=roi_crop)[0]
+                x = imread_nchw(p, (image_w, image_h), dtype=dtype, roi_crop=roi_crop)[0]
+                if speed_scale is not None:
+                    x = with_speed_channel(x, measured[0], speed_scale)
+                    t_true *= SPEED_SCALE_MPH
+                    if r < real_count:
+                        hold_current_ae += abs(measured[0] - t_true)
+                x_batch[r] = x
                 y[r, 0] = a_true
                 y[r, 1] = t_true
 
@@ -176,6 +179,9 @@ def main() -> None:
             t_pred = out[:, 1]
             a_true = y[:real_count, 0]
             t_true = y[:real_count, 1]
+            if speed_scale is not None:
+                t_pred = t_pred.astype(np.float64) * speed_scale
+                speed_ae += float(np.sum(np.abs(t_pred - t_true)))
 
             angle_se += float(np.sum((a_pred - a_true) ** 2))
             angle_ae += float(np.sum(np.abs(a_pred - a_true), dtype=np.float64))
@@ -204,7 +210,9 @@ def main() -> None:
             "path": str(model_path),
             "angle_mse": angle_se / n_eval,
             "angle_mae": angle_ae / n_eval,
-            "throttle_mse": throttle_se / n_eval,
+            **({"target_speed_mae_mph": speed_ae / n_eval, "target_speed_mse_mph2": throttle_se / n_eval,
+                "keep_current_speed_mae_mph": hold_current_ae / n_eval}
+               if speed_scale is not None else {"throttle_mse": throttle_se / n_eval}),
             "angle_sign_accuracy": sign_correct / max(1, sign_total),
             "near_zero_accuracy": near_zero_true_correct / max(1, near_zero_true_total),
             "mean_abs_angle_pred": pred_abs_sum / n_eval,
@@ -240,7 +248,9 @@ def main() -> None:
         print(f"\n--- {r['label']} ({r['path']}) ---")
         crop_note = f" roi_crop={r['roi_crop']}" if r.get("roi_crop") else ""
         print(f"input={r['input_w']}x{r['input_h']}{crop_note}")
-        print(f"angle_mae={r['angle_mae']:.6f} angle_mse={r['angle_mse']:.6f} throttle_mse={r['throttle_mse']:.6f}")
+        longitudinal = (f"target_speed_mae_mph={r['target_speed_mae_mph']:.4f}" if "target_speed_mae_mph" in r
+                        else f"throttle_mse={r['throttle_mse']:.6f}")
+        print(f"angle_mae={r['angle_mae']:.6f} angle_mse={r['angle_mse']:.6f} {longitudinal}")
         print(
             f"angle_sign_accuracy={r['angle_sign_accuracy']:.4f} "
             f"(near-zero={r['near_zero_accuracy']:.4f})"

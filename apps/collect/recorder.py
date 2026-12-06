@@ -17,7 +17,8 @@ import time
 # Catalog fields every collector writes besides DonkeyCar's own.
 EXTRA_FIELDS = {"sim/error": "float", "sim/speed": "float", "collect/episode": "int", "collect/applied": "float",
                 "collect/offset": "float", "collect/t": "float", "collect/mirrored": "boolean",
-                "collect/learner": "float", "collect/intervened": "boolean", "collect/seed": "int"}
+                "collect/learner": "float", "collect/intervened": "boolean", "collect/seed": "int",
+                "collect/target_speed_mph": "float", "collect/applied_target_mph": "float"}
 
 
 @dataclass
@@ -115,7 +116,9 @@ def record_episode(stream, writer, pilot, *, index: int, seed: int, limits: Limi
                                               "error": None if step.error is None else side * step.error,
                                               "learner": None if step.learner is None else side * step.learner,
                                               "intervened": step.intervened,
-                                              "speed": step.speed, "t": now - start, "mirrored": flipped},
+                                              "speed": step.speed, "target_speed_mph": extra.get("collect/target_speed_mph"),
+                                              "applied_target_mph": extra.get("collect/applied_target_mph"),
+                                              "t": now - start, "mirrored": flipped},
                                              allow_nan=False) + "\n")
             if writer.count >= limits.frames:
                 reason = "frame_target"
@@ -245,6 +248,8 @@ def recover_logs(directory: Path, writer) -> list[dict]:
                        "applied": record.get("collect/applied"), "offset": record.get("collect/offset"),
                        "error": record.get("sim/error"), "speed": record.get("sim/speed"),
                        "learner": record.get("collect/learner"), "intervened": record.get("collect/intervened", False),
+                       "target_speed_mph": record.get("collect/target_speed_mph"),
+                       "applied_target_mph": record.get("collect/applied_target_mph"),
                        "t": record.get("collect/t"), "mirrored": record.get("collect/mirrored", False)})
     for index, records in groups.items():
         if index in old and old[index].get("frames_stored") == len(records):

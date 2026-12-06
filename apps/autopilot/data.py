@@ -5,18 +5,19 @@ from __future__ import annotations
 from pathlib import Path
 
 from apps.common.datasets import CATALOG, dataset_dir, dataset_key, normalize
-from apps.common.donkey_data import load_donkey_index
+from apps.common.donkey_data import load_donkey_index, load_speed_index
 from apps.common.splits import (TIME_BLOCK_SEPARATED, build_split, build_time_block_split, entries_hash,
                                 frame_numbers, load_split, save_split, select_split, time_block_contract)
 
 from .provenance import data_hash, file_hash
 
 
-def load_index(repo_root: Path, max_samples: int, data: str | None = None) -> list:
+def load_index(repo_root: Path, max_samples: int, data: str | None = None, *, learn_speed: bool = False) -> list:
     """The same sample list apps.train builds from its defaults (catalog first, sorted, first N)."""
     try:
-        index = load_donkey_index(dataset_dir(repo_root, data), fixed_throttle=0.5, angle_scale=1.0,
-                                  catalog_name=CATALOG)
+        directory = dataset_dir(repo_root, data)
+        index = (load_speed_index(directory, CATALOG) if learn_speed else
+                 load_donkey_index(directory, fixed_throttle=0.5, angle_scale=1.0, catalog_name=CATALOG))
     except SystemExit as exc:  # the CLI loader reports an absent/empty images directory by exiting
         raise ValueError(str(exc)) from exc
     if max_samples and max_samples > 0:
@@ -26,7 +27,7 @@ def load_index(repo_root: Path, max_samples: int, data: str | None = None) -> li
 
 def ensure_split(repo_root: Path, splits_dir: Path, *, max_samples: int, val_size: int, split_seed: int,
                  kind: str = "random", test_size: int = 0, block_size: int = 50, gap: int = 5,
-                 data: str | None = None) -> dict:
+                 data: str | None = None, learn_speed: bool = False) -> dict:
     """Create (or reuse) the split of the first ``max_samples`` samples and describe it.
 
     ``random`` draws validation (and test) rows uniformly; ``time_block`` hands out contiguous blocks of
@@ -37,7 +38,7 @@ def ensure_split(repo_root: Path, splits_dir: Path, *, max_samples: int, val_siz
     ``fixed.split_file``. The file name starts with the data set, ``donkey`` for the default one.
     """
     repo_root = Path(repo_root)
-    index = load_index(repo_root, max_samples, data)
+    index = load_index(repo_root, max_samples, data, learn_speed=learn_speed)
     if not index:
         raise ValueError(f"{normalize(data)} 中没有可用样本")
     if val_size + test_size >= len(index):
@@ -72,11 +73,11 @@ def ensure_split(repo_root: Path, splits_dir: Path, *, max_samples: int, val_siz
 
 
 def describe_split(repo_root: Path, split_file: str, *, index: list | None = None,
-                   max_samples: int = 0, data: str | None = None) -> dict:
+                   max_samples: int = 0, data: str | None = None, learn_speed: bool = False) -> dict:
     path = Path(split_file)
     path = path if path.is_absolute() else Path(repo_root) / path
     if index is None:
-        index = load_index(repo_root, max_samples, data)
+        index = load_index(repo_root, max_samples, data, learn_speed=learn_speed)
     payload = load_split(path, source_paths=[rel for rel, *_ in index])
     contract = time_block_contract(payload) if payload.get("kind") == "time_block" else None
     val = select_split(index, payload["splits"], "val")

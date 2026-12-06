@@ -233,7 +233,31 @@ Udacity 可选 `--learner`：模型与视觉专家意见接近且横向位置在
 
 `apps/eval/closed_loop.py` 按场景清单的 `environment` 选择环境（`apps/eval/environments.py`）。DonkeySim 沿用固定油门与遥测 CTE；Udacity 由速度控制器保持各场景的目标车速，CTE 是视觉专家从前视图像估计的横向位置（0 在起步时确定的行驶线上，+1 为右边缘），距离由速度积分（米），失败是车速持续为零（卡住）或连续 30 帧（1.5 秒）读不出路面（丢路）。模型清单中的条目可以是 ONNX、checkpoint，也可以是正在运行的推理服务（`endpoint`：`http://` 走 FastAPI 上传图片，`grpc://` 走 gRPC，`apps/serve/remote.py`），所以同一协议可以配对比较本地推理与部署后的服务。`python -m apps.sim.udacity_drive` 用模型或服务驾驶一段并输出摘要，相当于模拟器项目自带的 drive.py。控制台的闭环评估页对 Udacity 归档显示目标车速、失败次数和“图像估计”的 CTE，没有位置遥测时不画俯视轨迹。实测结果见 [无人值守采集与两个模拟器的闭环](experiments/semester_2026_fall/auto_collection/README.md)。
 
-单次驾驶成功要求达到时限、零估计越界、标定后有效 CTE 覆盖率至少 90%；没有圈数遥测时 lap_count 为 null。摘要保存完整协议与实际场景，`--camera-every N --out ...` 保存无损 PNG 并与逐帧记录关联。驾驶持有 GPU 锁；正常通过返回 0，质量或行驶失败返回 2，运行异常返回 1，中断返回 130。当前长时间纯模型驾驶仍未通过；桥出口检测存在误判，后段画面也已证实模型驶出道路，不能用放宽检测阈值宣称闭环成功。
+单次驾驶成功要求达到时限、零估计越界、标定后有效 CTE 覆盖率至少 90%。没有圈数遥测时 lap_count 为 null。摘要保存完整协议与实际场景，`--camera-every N --out ...` 保存无损 PNG 并与逐帧记录关联。驾驶持有 GPU 锁。正常通过返回 0，质量或行驶失败返回 2，运行异常返回 1，中断返回 130。Udacity 湖区模型训练与闭环验收按最新采集数据集重新执行并记录。
+
+#### 湖区变速采集与训练
+
+Udacity 的 `--speed-range 12 25` 以 mph 指定专家可选择的巡航速度范围。专家从转向瞄准点和更远处的行驶线预判弯道，再结合道路曲率和车辆横向偏移选速。边界切换时会短暂收速。连续可靠的画面能让桥墙成为新的参照，车在直桥上可以重新提速。短暂漏检只降低几帧的判断置信度，持续丢路仍会终止该段。用于决定何时施加采集扰动的条件单独计算。
+
+巡航目标先经过连续变化的速度设定值，再由带加速度反馈的 PI 控制器跟踪。设定值每秒最多上升 2.6 mph、下降 3.2 mph，踏板指令也按经过时间渐变。catalog 分别保存实测车速 `sim/speed`、道路条件给出的监督标签 `collect/target_speed_mph`、控制器当前跟踪的设定值 `collect/applied_target_mph` 和实际纵向控制 `user/throttle`。左右镜像共用同一份速度标签。一次采集可以这样启动。
+
+```powershell
+python -m apps.collect.udacity_auto --track lake --name lake-variable-001 --speed-range 12 25 --frames 24000 --episode-s 240 --no-perturb
+```
+
+MyFlows ResNet18/34 的 `--learn-speed` 模式将实测 mph 除以 30，作为常数平面与 RGB 三通道拼接。两项监督目标分别是方向盘转角和专家目标 mph 除以 30。旧数据仍可训练转向，变速训练要求 catalog 明确记录目标速度。保持原图、镜像与完整驾驶片段在同一划分中。控制台选中变速数据集后可使用“同时学习目标车速”。若使用同结构的旧 RGB 转向 checkpoint 初始化，新增速度通道的初始卷积权重为零，转向权重和 BN 统计量沿用原模型，纵向输出从训练部分的平均目标车速开始学习。
+
+训练时可用 `--speed-jitter-mph 4` 给速度输入加入最多 4 mph 的小幅扰动，图像和道路目标保持对应，使车辆在当前车速偏离期望巡航速度时也能学习选速。验证、测试和驾驶一律使用实测车速。`--best-metric val_target_speed_mae_mph` 以独立验证片段上的目标速度 MAE 选速度分支。
+
+下面命令中，`$data` 为采集目录，`$split` 为已生成的划分文件，`$run` 为本次运行目录。
+
+```powershell
+python -m apps.train --data $data --split-file $split --learn-speed --arch resnet18 --regression-head spatial --base-width 24 --stem cifar --roi-crop 56,14 --image-size 64x160 --batch 32 --epochs 8 --device cuda --export-onnx --run-dir "$run/train" --log-dir "$run/train/logs" --out "$run/train/checkpoints/checkpoint" --best-out "$run/train/checkpoints/best"
+python -m apps.eval.eval_myflows_donkey_onnx --data $data --split-file $split --split test --max-samples 0 --checkpoint "$run/train/checkpoints/best.onnx" --report-json "$run/test-onnx.json"
+python -m apps.sim.udacity_drive --track lake --model "$run/train/checkpoints/best.onnx" --model-speed --seconds 240 --out "$run/drive"
+```
+
+驾驶时，模型每帧输出转向和目标速度，使用与采集相同的纵向控制器。日志以 `input_speed_mph` 记录决策前的实测速度，以 `predicted_target_mph` 和 `bounded_target_mph` 记录预测及其在训练范围内的限幅值，以 `target_speed_mph` 记录当前平滑设定值，以 `speed` 记录下一帧车速。旧日志中的 `target_speed_mph` 是当时直接执行的限幅目标。离线报告给出 mph 单位的目标速度 MAE，并用“保持当前实测速度”作对照。要独立检验转向策略，可用 `python -m tools.compose_udacity_controls --steering <RGB转向.onnx> --speed <变速模型.onnx> --out <组合模型.onnx>` 合成两条学习分支，再按同一协议测试。湖区自动模式没有过线遥测，按相同地标的再次出现测得的圈时应标为视觉估算。
 
 ### 11.5 限制
 

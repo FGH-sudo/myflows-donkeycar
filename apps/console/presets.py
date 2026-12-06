@@ -51,7 +51,7 @@ SINGLE_ARGS = {
     "feature_cache": bool, "transfer_probe": bool, "lora_rank": int, "lora_alpha": float,
     # A known data set (apps.common.datasets): the default DonkeyCar set when absent.
     "data": str,
-    "regression_head": str,
+    "regression_head": str, "learn_speed": bool, "speed_jitter_mph": float,
     "no_compress_checkpoints": bool,
     "roi_crop": str, "lr_schedule": str, "warmup_epochs": float, "min_lr": float,
     "loss": str, "huber_delta": float, "angle_weight": float, "throttle_weight": float, "turn_weight": float,
@@ -258,6 +258,9 @@ def validate_single(args: dict, repo_root: Path) -> dict:
         raise ValidationError("epochs 与 batch 必须为正整数")
     if out.get("compat", "myflows") not in ("myflows", "torchvision"):
         raise ValidationError("compat 只能是 myflows 或 torchvision")
+    if out.get("learn_speed") and (out.get("arch", "resnet18") not in BASIC_RESNETS
+                                   or out.get("compat", "myflows") != "myflows" or out.get("pretrained")):
+        raise ValidationError("变速模型使用带实测车速输入通道的 MyFlows ResNet18/34")
     if out.get("regression_head", "global") not in ("global", "spatial"):
         raise ValidationError("regression_head 必须为 global 或 spatial")
     if out.get("regression_head") == "spatial" and (out.get("arch", "resnet18") not in BASIC_RESNETS
@@ -305,8 +308,12 @@ def validate_single(args: dict, repo_root: Path) -> dict:
     for w_key, w_def in (("angle_weight", 1.0), ("throttle_weight", 1.0), ("turn_weight", 0.0)):
         if out.get(w_key) == w_def:
             out.pop(w_key, None)
-    if out.get("best_metric", "val_loss") not in ("val_loss", "val_angle_mae"):
-        raise ValidationError("best_metric 只能是 val_loss 或 val_angle_mae")
+    if out.get("best_metric", "val_loss") not in ("val_loss", "val_angle_mae", "val_target_speed_mae_mph"):
+        raise ValidationError("best_metric 只能是 val_loss、val_angle_mae 或 val_target_speed_mae_mph")
+    if out.get("speed_jitter_mph", 0.) < 0:
+        raise ValidationError("speed_jitter_mph 必须非负")
+    if (out.get("speed_jitter_mph") or out.get("best_metric") == "val_target_speed_mae_mph") and not out.get("learn_speed"):
+        raise ValidationError("速度输入增强和目标速度选模需要 learn_speed")
     if out.get("best_metric") == "val_loss":
         out.pop("best_metric", None)
     if out.get("augment_preset", "default") not in ("default", "driving"):

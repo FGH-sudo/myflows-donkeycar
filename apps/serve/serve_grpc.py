@@ -86,10 +86,14 @@ class InferServicer(infer_pb2_grpc.InferServiceServicer):
             if len(request.image_rgb) != expected:
                 raise ValueError(f"image size mismatch: got {len(request.image_rgb)}, expect {expected}")
             arr = np.frombuffer(request.image_rgb, dtype=np.uint8).reshape(h, w, c)
-            out = self.predictor.predict(arr)
+            speed_model = self.predictor.model_type == "steering_speed"
+            if speed_model and not request.HasField("speed_mph"):
+                raise ValueError("speed_mph is required by this model")
+            out = self.predictor.predict(arr, request.speed_mph) if speed_model else self.predictor.predict(arr)
             return infer_pb2.PredictResponse(
                 outputs=out.astype(np.float32).tolist(),
                 model_type=self.predictor.model_type,
+                speed_range_mph=self.predictor.speed_range_mph if speed_model else (),
             )
         except ValueError as exc:
             status = "error"

@@ -16,7 +16,7 @@ if str(ROOT) not in sys.path:
 
 import MyFlows as ms  # noqa: E402
 from MyFlows.core.device import asnumpy
-from apps.common.image_preprocess import crop_rgb, parse_roi_crop
+from apps.common.image_preprocess import SPEED_SCALE_MPH, crop_rgb, parse_roi_crop, with_speed_channel
 from tools.device_runtime import resolve_myflows_device
 
 
@@ -50,13 +50,14 @@ class MyFlowsResNet18Pilot:
         self._onnx_predictor = None
         self.input_name = None
         self.input_dtype = np.float32
+        self.speed_range_mph = None
+        if training_config and training_config.get("args", {}).get("learn_speed"):
+            lo, hi = training_config["speed_range_mph"]
+            if not (np.isfinite(hi) and 0 < lo < hi):
+                raise ValueError("invalid speed range in training config")
+            self.speed_range_mph = (lo, hi)
         fallback_crop = training_config.get("args", {}).get("roi_crop") if isinstance(training_config, dict) else None
         self.roi_crop = parse_roi_crop(roi_crop if roi_crop is not None else fallback_crop)
-
-        print(
-            f"[MyFlowsPilot] fixed throttle={self.fixed_throttle:.3f}; "
-            "model output is used for steering only"
-        )
 
         onnx_path = checkpoint if checkpoint.suffix == ".onnx" else checkpoint.with_suffix(".onnx")
         if prefer_onnx and onnx_path.exists():
@@ -74,6 +75,7 @@ class MyFlowsResNet18Pilot:
                     sess_options=sess_options, roi_crop=roi_crop,
                 )
                 self._onnx_predictor = predictor
+                self.speed_range_mph = getattr(predictor, "speed_range_mph", None)
                 self.session = predictor.session
                 self.input_name = predictor.input_name
                 self.input_dtype = predictor.input_dtype
@@ -131,20 +133,28 @@ class MyFlowsResNet18Pilot:
         x = arr.astype(self.input_dtype) / 255.0
         return np.transpose(x, (2, 0, 1))[np.newaxis, ...]
 
+    def predict(self, img_arr, speed_mph=None):
+        if self._onnx_predictor is not None:
+            if self.speed_range_mph:
+                return self._onnx_predictor.predict(np.asarray(img_arr), speed_mph)
+            return self._onnx_predictor.predict(np.asarray(img_arr))
+        x = self._preprocess(img_arr)
+        if self.speed_range_mph:
+            x = with_speed_channel(x, speed_mph)
+        self.x.value = x.astype(self.input_dtype, copy=False)
+        self.model.eval()
+        self.graph.forward()
+        pred = asnumpy(self.out.value).reshape(-1)
+        if self.speed_range_mph:
+            pred = pred.copy()
+            pred[1] *= SPEED_SCALE_MPH
+        return pred
+
     def run(self, img_arr):
         start = time.time()
-        if self._onnx_predictor is not None:
-            if img_arr is None or np.ndim(img_arr) != 3:
-                return 0.0, 0.0
-            pred = self._onnx_predictor.predict(np.asarray(img_arr))
-        else:
-            x = self._preprocess(img_arr)
-            if x is None:
-                return 0.0, 0.0
-            self.x.value = x.astype(self.input_dtype, copy=False)
-            self.model.eval()
-            self.graph.forward()
-            pred = asnumpy(self.out.value).reshape(-1)
+        if img_arr is None or np.ndim(img_arr) != 3:
+            return 0.0, 0.0
+        pred = self.predict(img_arr)
         elapsed = time.time() - start
 
         angle = float(np.clip(float(pred[0]) * self.steering_scale, -1.0, 1.0))

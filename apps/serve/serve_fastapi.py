@@ -51,6 +51,7 @@ from apps.serve.onnx_predictor import OnnxPredictor
 
 class PredictJsonBody(BaseModel):
   image_b64: str = Field(..., description="JPEG/PNG 的 base64")
+  speed_mph: float | None = None
   width: int | None = None
   height: int | None = None
 
@@ -178,9 +179,14 @@ def create_app(
       raise HTTPException(413, "图像像素数超过限制")
     return cv2.cvtColor(rgb, cv2.COLOR_BGR2RGB)
 
-  def _predict_rgb(rgb: np.ndarray, request_id: str | None = None) -> dict:
+  def _predict_rgb(rgb: np.ndarray, request_id: str | None = None, speed_mph: float | None = None) -> dict:
     t0 = time.perf_counter()
-    out = predictor.predict(rgb)
+    if getattr(predictor, "model_type", model_type) == "steering_speed":
+      if speed_mph is None or not np.isfinite(speed_mph):
+        raise HTTPException(422, "变速模型需要图像对应的实测 speed_mph")
+      out = predictor.predict(rgb, speed_mph)
+    else:
+      out = predictor.predict(rgb)
     latency_ms = (time.perf_counter() - t0) * 1000.0
     result = predictor.format_prediction(out)
     result.update({
@@ -193,11 +199,11 @@ def create_app(
     return result
 
   @app.post("/predict")
-  def predict_file(request: Request, file: UploadFile = File(...)):
+  def predict_file(request: Request, file: UploadFile = File(...), speed_mph: float | None = None):
     if file.content_type not in ("image/jpeg", "image/png", "application/octet-stream"):
       raise HTTPException(400, f"unsupported content_type: {file.content_type}")
     rgb = _decode_image(file.file.read(max_upload_bytes + 1))
-    return _predict_rgb(rgb, request.state.request_id)
+    return _predict_rgb(rgb, request.state.request_id, speed_mph)
 
   @app.post("/predict_json")
   def predict_json(request: Request, body: PredictJsonBody):
@@ -216,7 +222,7 @@ def create_app(
     rgb = _decode_image(raw)
     if body.width is not None and (rgb.shape[0] != body.height or rgb.shape[1] != body.width):
       rgb = cv2.resize(rgb, (body.width, body.height))
-    return _predict_rgb(rgb, request.state.request_id)
+    return _predict_rgb(rgb, request.state.request_id, body.speed_mph)
 
   return app
 

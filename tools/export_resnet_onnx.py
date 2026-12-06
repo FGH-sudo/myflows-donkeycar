@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import MyFlows as ms
-from apps.common.image_preprocess import format_roi_crop, parse_roi_crop
+from apps.common.image_preprocess import format_roi_crop, parse_roi_crop, SPEED_SCALE_KEY, SPEED_SCALE_MPH
 from apps.train.common.regression_model import build_regression_resnet
 from MyFlows.layers.resnet import BASIC_RESNETS
 from tools.device_runtime import print_myflows_device, resolve_myflows_device
@@ -51,6 +51,7 @@ def export_resnet_onnx(
     arch: str = "resnet18",
     roi_crop: str | tuple[int, int, int, int] | None = None,
     dynamic_batch: bool = False,
+    speed_range_mph: tuple[float, float] | None = None,
 ) -> Path:
     """Load a MyFlows BasicBlock ResNet checkpoint and export its inference graph."""
     checkpoint_path = _checkpoint_stem(_resolve_repo_path(checkpoint).resolve())
@@ -75,13 +76,14 @@ def export_resnet_onnx(
     resolved_device = resolve_myflows_device(device)
     print_myflows_device(resolved_device, device)
 
+    channels = 4 if speed_range_mph is not None else 3
     x_var = ms.Variable(
-        np.zeros((batch_size, 3, image_h, image_w), dtype=np.float32),
+        np.zeros((batch_size, channels, image_h, image_w), dtype=np.float32),
         name="X",
     )
     model = build_regression_resnet(
         arch, regression_head, image_h, image_w,
-        in_channels=3,
+        in_channels=channels,
         output_dim=2,
         stem=stem,
         base_width=int(base_width),
@@ -96,6 +98,13 @@ def export_resnet_onnx(
     export_kwargs = {}
     if crop_str:
         export_kwargs["metadata"] = {"myflows.roi_crop": crop_str}
+    if speed_range_mph is not None:
+        lo, hi = map(float, speed_range_mph)
+        if not (np.isfinite(hi) and 0 < lo < hi):
+            raise ValueError("speed range requires finite 0 < minimum < maximum, in mph")
+        export_kwargs.setdefault("metadata", {}).update({
+            SPEED_SCALE_KEY: str(SPEED_SCALE_MPH), "myflows.min_target_mph": str(lo), "myflows.max_target_mph": str(hi),
+        })
     if dynamic_batch:
         export_kwargs["dynamic_batch"] = True
     graph = ms.Graph(logits, optimize=bool(graph_opt))
@@ -210,11 +219,15 @@ def main() -> None:
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
     parser.add_argument("--no-graph-opt", action="store_true", help="Disable graph optimization during export.")
     parser.add_argument("--dynamic-batch", action="store_true", help="Export ONNX with symbolic batch dimension 'batch'.")
+    parser.add_argument("--speed-range-mph", type=float, nargs=2, metavar=("MIN", "MAX"),
+                        help="export a --learn-speed checkpoint with its training target range")
     args = parser.parse_args()
 
     try:
         dyn_kwargs = {"dynamic_batch": True} if args.dynamic_batch else {}
         if args.model == "vgg11":
+            if args.speed_range_mph:
+                parser.error("--speed-range-mph is supported by speed-conditioned ResNets")
             exported = export_vgg11_onnx(
                 args.checkpoint,
                 output=args.output,
@@ -240,13 +253,14 @@ def main() -> None:
                 base_width=args.base_width,
                 regression_head=args.regression_head,
                 roi_crop=args.roi_crop,
+                speed_range_mph=args.speed_range_mph,
                 **dyn_kwargs,
             )
     except (FileNotFoundError, ValueError) as exc:
         raise SystemExit(str(exc)) from exc
     print(f"Exported ONNX: {exported}")
     batch_label = "batch" if args.dynamic_batch else int(args.batch_size)
-    print(f"Input shape: [{batch_label}, 3, {int(args.image_h)}, {int(args.image_w)}]")
+    print(f"Input shape: [{batch_label}, {4 if args.speed_range_mph else 3}, {int(args.image_h)}, {int(args.image_w)}]")
 
 
 if __name__ == "__main__":

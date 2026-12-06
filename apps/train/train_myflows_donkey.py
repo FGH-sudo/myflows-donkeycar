@@ -59,12 +59,15 @@ sys.path.insert(0, str(ROOT))
 import MyFlows as ms
 from apps.common.datasets import require_usable_dataset
 from apps.common.donkey_data import load_donkey_index as _load_donkey_index
+from apps.common.donkey_data import load_speed_index
 from apps.common.image_preprocess import (
     crop_rgb,
     format_roi_crop,
     imread_nchw as _imread_nchw,
     pad_fixed_batch as _pad_fixed_batch,
     parse_roi_crop,
+    with_speed_channel,
+    SPEED_SCALE_MPH,
 )
 from apps.common.gpu_lock import GpuLock
 from apps.common.splits import entries_hash, resolve_splits, select_split
@@ -72,6 +75,7 @@ from apps.train.common import outcome
 from apps.train.common.checkpoints import (
     checkpoint_stem as _checkpoint_stem,
     default_resnet_paths,
+    load_rgb_steering_weights,
     saved_best_loss,
     with_run_id as _with_run_id,
 )
@@ -242,7 +246,7 @@ _LATER_DEFAULTS.update(regression_head="global")
 _LATER_DEFAULTS.update(
     roi_crop=None, lr_schedule="constant", warmup_epochs=0.0, min_lr=0.0,
     loss="mse", huber_delta=0.2, angle_weight=1.0, throttle_weight=1.0, turn_weight=0.0,
-    best_metric="val_loss", augment_preset="default", sync_bn=False,
+    best_metric="val_loss", augment_preset="default", sync_bn=False, learn_speed=False, speed_jitter_mph=0.,
 )
 
 
@@ -276,15 +280,32 @@ def derive_seeds(seed: int | None, world: int) -> dict:
 
 
 def _load_training_sample(sample: tuple) -> tuple[np.ndarray, np.ndarray]:
-    if len(sample) == 6:
-        path_str, angle, throttle, image_w, image_h, dtype_name = sample
-        roi_crop = None
-    else:
-        path_str, angle, throttle, image_w, image_h, dtype_name, roi_crop = sample
+    path_str, angle, longitudinal, image_w, image_h, dtype_name, *options = sample
+    roi_crop = options[0] if options else None
     dtype = np.float32 if dtype_name == "float32" else np.float64
     x = _imread_nchw(Path(path_str), (int(image_w), int(image_h)), dtype, roi_crop=roi_crop)[0]
-    y = np.array([float(angle), float(throttle)], dtype=dtype)
+    if len(options) == 2:
+        x = with_speed_channel(x, options[1])
+    y = np.array([angle, longitudinal], dtype=dtype)
     return x, y
+
+
+def pack_samples(rows, data_dir, w, h, dtype_name, roi_crop):
+    samples = []
+    for rel, angle, longitudinal, *speed in rows:
+        sample = (str(data_dir / rel), angle, longitudinal, w, h, dtype_name)
+        if roi_crop is not None or speed:
+            sample += (roi_crop, *speed)
+        samples.append(sample)
+    return samples
+
+
+def jitter_speed_channel(x_batch, half_width_mph, *, seed, step):
+    """Vary one measured-speed scalar per image while retaining the road-derived supervision."""
+    rng = np.random.default_rng([seed, step, 97])
+    noise = rng.uniform(-half_width_mph, half_width_mph, len(x_batch)) / SPEED_SCALE_MPH
+    measured = np.maximum(0., x_batch[:, 3, 0, 0] + noise)
+    x_batch[:, 3] = measured[:, None, None]
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -294,6 +315,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--fixed-throttle", type=float, default=0.5, help="catalog 缺少 throttle 或文件名模式下使用的固定 user/throttle")
     ap.add_argument("--force-fixed-throttle", action="store_true", help="忽略 catalog 中的 user/throttle，强制使用 --fixed-throttle")
     ap.add_argument("--angle-scale", type=float, default=1.0, help="对标签 angle 的缩放（可用于翻符号或调整幅度）")
+    ap.add_argument("--learn-speed", action="store_true", help="Udacity：用 RGB 与当前车速学习转向和专家目标速度")
+    ap.add_argument("--speed-jitter-mph", type=float, default=0.,
+                    help="训练时对实测速度输入施加均匀扰动的半宽（mph），道路目标标签保持原值")
     ap.add_argument("--epochs", type=int, default=1)
     ap.add_argument("--batch", type=int, default=1, help="批大小(须固定，与构图一致)；分布式时为全局 batch，按 Worker 切分")
     ap.add_argument("--max-samples", type=int, default=0, help="最多用多少条(0=不限制，用全部可解析样本)")
@@ -325,9 +349,11 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--loss", choices=("mse", "huber"), default="mse", help="回归基础损失函数")
     ap.add_argument("--huber-delta", type=float, default=0.2, help="Huber 损失转折阈值 delta")
     ap.add_argument("--angle-weight", type=float, default=1.0, help="转向角损失权重")
-    ap.add_argument("--throttle-weight", type=float, default=1.0, help="油门损失权重")
+    ap.add_argument("--throttle-weight", "--longitudinal-weight", type=float, default=1.0,
+                    help="纵向输出损失权重（普通模型为油门，--learn-speed 为归一化目标速度）")
     ap.add_argument("--turn-weight", type=float, default=0.0, help="按 |angle| 放大弯道转向损失的系数")
-    ap.add_argument("--best-metric", choices=("val_loss", "val_angle_mae"), default="val_loss", help="最佳模型与早停判据")
+    ap.add_argument("--best-metric", choices=("val_loss", "val_angle_mae", "val_target_speed_mae_mph"),
+                    default="val_loss", help="最佳模型与早停判据")
     ap.add_argument("--weight-decay", type=float, default=0.0, help="L2 正则系数；默认关闭")
     ap.add_argument("--l1-coeff", type=float, default=0.0, help="L1 正则系数；默认关闭")
     ap.add_argument("--regularize-bias-bn", action="store_true", help="正则化 bias/BN 参数；默认跳过")
@@ -564,6 +590,7 @@ class TrainPlan:
     transfer_state: dict | None = None
     initialization: dict | None = None
     roi_crop: tuple[int, int, int, int] | None = None
+    speed_range_mph: tuple[float, float] | None = None
 
     @property
     def world_size(self) -> int:
@@ -673,13 +700,11 @@ def load_rows(args: argparse.Namespace, data_dir: Path) -> tuple[list, dict | No
     """The sample rows a run sees (catalog, the first or a seeded random ``--max-samples``) and their split.
     Shared with apps.train.evaluate_donkey, which must select exactly the same rows."""
     require_usable_dataset(data_dir)
-    index = _load_donkey_index(
-        data_dir,
-        fixed_throttle=args.fixed_throttle,
-        angle_scale=args.angle_scale,
-        catalog_name=args.catalog,
-        force_fixed_throttle=bool(args.force_fixed_throttle),
-    )
+    if getattr(args, "learn_speed", False):
+        index = load_speed_index(data_dir, args.catalog, args.angle_scale)
+    else:
+        index = _load_donkey_index(data_dir, fixed_throttle=args.fixed_throttle, angle_scale=args.angle_scale,
+                                   catalog_name=args.catalog, force_fixed_throttle=bool(args.force_fixed_throttle))
     if not index:
         raise SystemExit("未找到训练样本：请确认 images/*.jpg 存在。")
     source_indices = None
@@ -726,6 +751,10 @@ def prepare(args: argparse.Namespace) -> tuple[TrainPlan, TeeLogger]:
         raise SystemExit("--min-lr 不能大于 --lr")
     if not math.isfinite(args.huber_delta) or args.huber_delta <= 0:
         raise SystemExit("--huber-delta 必须为有限正数")
+    if not math.isfinite(args.speed_jitter_mph) or args.speed_jitter_mph < 0:
+        raise SystemExit("--speed-jitter-mph 必须为有限非负数")
+    if (args.speed_jitter_mph or args.best_metric == "val_target_speed_mae_mph") and not args.learn_speed:
+        raise SystemExit("速度输入增强和目标速度选模需要 --learn-speed")
     for flag, val in (
         ("--angle-weight", args.angle_weight),
         ("--throttle-weight", args.throttle_weight),
@@ -761,6 +790,8 @@ def prepare(args: argparse.Namespace) -> tuple[TrainPlan, TeeLogger]:
     )
 
     default_out, default_best = default_resnet_paths(args.arch if args.arch in BASIC_RESNETS else "resnet18")
+    if args.learn_speed:
+        default_out, default_best = (str(p) + "_speed" for p in (default_out, default_best))
     if args.out is None:
         args.out = default_out
     if args.best_out is None:
@@ -819,24 +850,28 @@ def prepare(args: argparse.Namespace) -> tuple[TrainPlan, TeeLogger]:
     best_base.parent.mkdir(parents=True, exist_ok=True)
     distributed = args.distributed != "none"
 
-    def _pack_samples(rows: list) -> list:
-        if roi_crop is None:
-            return [(str(data_dir / rel), angle, throttle, w, h, args.dtype) for rel, angle, throttle in rows]
-        return [(str(data_dir / rel), angle, throttle, w, h, args.dtype, roi_crop) for rel, angle, throttle in rows]
+    speed_range = None
+    if args.learn_speed:
+        targets = [row[2] * SPEED_SCALE_MPH for row in index]
+        speed_range = min(targets), max(targets)
+        if speed_range[0] == speed_range[1]:
+            raise SystemExit("用于学习目标车速的训练集只含一个速度，请增加变速专家样本")
+        if args.best_metric == "val_target_speed_mae_mph" and not val_index:
+            raise SystemExit("以目标速度误差选模需要非空验证集")
 
     plan = TrainPlan(
         args=args, run_id=run_id, run_stamp=run_stamp, log_dir=str(log_dir), log_file=str(log_file),
         plot_prefix=plot_prefix, tb_logdir=str(tb_logdir), out_base=str(out_base), best_base=str(best_base),
         stop_file=str((ROOT / args.stop_file).resolve()),
         run_dir=str((ROOT / args.run_dir).resolve()) if args.run_dir else None,
-        dataset=_pack_samples(index),
-        val_dataset=_pack_samples(val_index),
-        test_dataset=_pack_samples(test_index),
+        dataset=pack_samples(index, data_dir, w, h, args.dtype, roi_crop),
+        val_dataset=pack_samples(val_index, data_dir, w, h, args.dtype, roi_crop),
+        test_dataset=pack_samples(test_index, data_dir, w, h, args.dtype, roi_crop),
         h=h, w=w, mode=args.distributed, transport=args.transport if distributed else "none",
         shard_sizes=split_global_batch(int(args.batch), int(args.workers) if distributed else 1),
         data_hash=entries_hash(index), val_hash=entries_hash(val_index) if val_index else None,
         split_file=str(split_path) if split_path is not None else None,
-        roi_crop=roi_crop,
+        roi_crop=roi_crop, speed_range_mph=speed_range,
     )
     plan.seeds = derive_seeds(args.seed, plan.world_size)
     if getattr(args, "init_checkpoint", None):
@@ -855,6 +890,12 @@ def prepare(args: argparse.Namespace) -> tuple[TrainPlan, TeeLogger]:
             with p.open("rb") as handle:
                 hashes[p.suffix[1:]] = hashlib.file_digest(handle, "sha256").hexdigest()
         plan.initialization = {"checkpoint": str(source), "sha256": hashes, "optimizer": "fresh"}
+        if args.learn_speed:
+            params = read_checkpoint_metadata(source)["model"]["params"]
+            shape = params[0]["shape"]
+            if len(shape) == 4 and shape[1] == 3:
+                plan.initialization["adaptation"] = "rgb_steering_to_speed"
+                plan.initialization["initial_target_mph"] = float(np.mean(targets))
     if args.seed is None and (args.state_every or args.resume_state):
         # Even an unseeded run needs private, saved streams for exact resume.
         streams = derive_seeds(random.getrandbits(32), plan.world_size)
@@ -895,6 +936,7 @@ def prepare(args: argparse.Namespace) -> tuple[TrainPlan, TeeLogger]:
         run_dir.mkdir(parents=True, exist_ok=True)
         run_config = {
             "kind": "single", "task": "donkey_resnet18_single", "run_id": run_id or run_stamp,
+            **({"speed_range_mph": list(plan.speed_range_mph)} if plan.speed_range_mph else {}),
             "args": vars(args), "device": args.device, "samples": len(plan.dataset), "val_samples": len(val_index),
             "input_h": h, "input_w": w, "steps_per_epoch": plan.steps_per_epoch, "log_file": str(log_file),
             "tensorboard_dir": str(tb_logdir), "checkpoint": str(out_base), "best": str(best_base),
@@ -971,12 +1013,15 @@ def _build_model(args, batch: int, h: int, w: int, dtype, conv_backend: str, dro
     --freeze-stages 个阶段；载入报告与冻结摘要挂在 ``model.transfer`` 上。续训与评估随后会用 checkpoint
     覆盖参数，评估时传 load_pretrained=False 跳过载入。
     """
-    x_var = ms.Variable(np.zeros((batch, 3, h, w), dtype=dtype), name="X", requires_grad=False)
+    channels = 4 if getattr(args, "learn_speed", False) else 3
+    x_var = ms.Variable(np.zeros((batch, channels, h, w), dtype=dtype), name="X", requires_grad=False)
     if args.unfreeze_schedule and args.distributed != "none":
         raise ValueError("progressive unfreezing currently requires single-process training")
     y_var = ms.Variable(np.zeros((batch, 2), dtype=dtype), name="y", requires_grad=False)
     initializer = make_initializer(args.initializer, seed=args.seed) if args.seed is not None else args.initializer
     transfer = transfer_config(args, require_weights=load_pretrained)
+    if channels == 4 and transfer is not None:
+        raise ValueError("--learn-speed 使用具有四个输入通道的 MyFlows ResNet18/34")
     head = getattr(args, "regression_head", "global")
     if head not in ("global", "spatial"):
         raise ValueError("regression_head must be global or spatial")
@@ -985,7 +1030,7 @@ def _build_model(args, batch: int, h: int, w: int, dtype, conv_backend: str, dro
     if transfer is None:
         model = build_regression_resnet(
             args.arch, head, h, w,
-            in_channels=3,
+            in_channels=channels,
             output_dim=2,
             stem=args.stem,
             base_width=int(args.base_width),
@@ -1176,7 +1221,11 @@ def _train_rank(plan: TrainPlan, rank, sync, device, profiler) -> dict:
                 digest = hashlib.file_digest(handle, "sha256").hexdigest()
             if digest != plan.initialization["sha256"][path.suffix[1:]]:
                 raise ValueError("初始化断点在等待 GPU 期间发生变化，请重新启动本次训练")
-        ms.load_checkpoint([model], None, plan.initialization["checkpoint"])
+        if plan.initialization.get("adaptation") == "rgb_steering_to_speed":
+            initial_target = plan.initialization["initial_target_mph"] / SPEED_SCALE_MPH
+            load_rgb_steering_weights(model, plan.initialization["checkpoint"], initial_target)
+        else:
+            ms.load_checkpoint([model], None, plan.initialization["checkpoint"])
         say(f"[initialization] 从 {plan.initialization['checkpoint']} 载入模型权重，优化器与训练位置重新开始")
     params, buffers = named_state(model)
     synced_params = {}
@@ -1247,7 +1296,8 @@ def _train_rank(plan: TrainPlan, rank, sync, device, profiler) -> dict:
     cached_val = None
     cache_info = None
     if args.feature_cache:
-        if manager is None or sync is not None or args.augment or args.augment_preset != "default" or args.mixup or args.cutmix:
+        if (manager is None or sync is not None or args.augment or args.augment_preset != "default"
+                or args.mixup or args.cutmix or args.speed_jitter_mph):
             raise ValueError("feature cache requires a single-process frozen backbone with no random augmentation")
         selected = {"train": plan.dataset, "val": plan.val_dataset, "test": plan.test_dataset}
         preprocessing = {"height": h, "width": w, "dtype": args.dtype, "backend": conv_backend,
@@ -1294,7 +1344,9 @@ def _train_rank(plan: TrainPlan, rank, sync, device, profiler) -> dict:
         dashboard.log_run_config(args, {"samples": n, "input_h": h, "input_w": w, "steps_per_epoch": steps,
                                         "workers": world, "distributed": plan.mode})
         labels = np.asarray([[angle, throttle] for _, angle, throttle, *_ in plan.dataset], dtype=np.float64)
-        dashboard.log_dataset_summary(labels, task="regression")
+        if args.learn_speed:
+            labels[:, 1] *= SPEED_SCALE_MPH
+        dashboard.log_dataset_summary(labels, task="steering_speed" if args.learn_speed else "regression")
     # 各 Worker 的增强用不同种子（由 --seed 派生），避免每个分片得到同样的随机变换
     if args.augment_preset == "driving":
         train_transform = driving_train_transforms(seed=seeds["augment"][rank])
@@ -1414,11 +1466,10 @@ def _train_rank(plan: TrainPlan, rank, sync, device, profiler) -> dict:
 
     @profiler.annotate("validation")
     def validation_loss(epoch):
-        """验证集按 Worker 交错切分，各自累加逐样本 MSE 与转向角绝对误差再求和；补齐用的重复样本不计入。
-        返回 (val_loss, val_angle_mae, 样本数)。"""
+        """在各 Worker 的未补齐样本上累计误差，变速模型同时报告 mph 单位的速度误差。"""
         if not plan.val_dataset:
-            return None, None, 0
-        squared, angle_abs, count = 0.0, 0.0, 0
+            return None, None, None, 0
+        squared, angle_abs, speed_abs, count = 0.0, 0.0, 0.0, 0
         model.eval()
         if cached_val is not None:
             loader = MultiprocessDataLoader(cached_val[rank::world], batch, num_workers=0, shuffle=False,
@@ -1440,32 +1491,49 @@ def _train_rank(plan: TrainPlan, rank, sync, device, profiler) -> dict:
             target = y_batch[:real].astype(np.float64)
             squared += float(np.sum((pred - target) ** 2)) / 2.0
             angle_abs += float(np.sum(np.abs(pred[:, 0] - target[:, 0])))
+            if args.learn_speed:
+                speed_abs += float(np.sum(np.abs(pred[:, 1] - target[:, 1]))) * SPEED_SCALE_MPH
             count += real
         if sync is not None:
-            totals = sync.reduce(f"val-{epoch}", {"squared": squared, "angle_abs": angle_abs, "count": count})
+            fields = {"squared": squared, "angle_abs": angle_abs, "count": count}
+            if args.learn_speed:
+                fields["speed_abs"] = speed_abs
+            totals = sync.reduce(f"val-{epoch}", fields)
+            if args.learn_speed:
+                speed_abs = float(totals["speed_abs"][0])
             squared, angle_abs = float(totals["squared"][0]), float(totals["angle_abs"][0])
             count = round(float(totals["count"][0]))
         if not count:
-            return None, None, 0
-        return squared / count, angle_abs / count, count
+            return None, None, None, 0
+        return squared / count, angle_abs / count, speed_abs / count if args.learn_speed else None, count
 
     @profiler.annotate("data_prepare")
     def prepare_batch(x_items, y_items, step):
         x_batch = np.asarray(x_items, dtype=dtype)
         y_batch = np.asarray(y_items, dtype=dtype).reshape(-1, 2)
         if train_transform is not None or args.mixup or args.cutmix:
-            original = x_batch.copy()
-            augment_chw_batch(x_batch, y_batch, train_transform, mixup=bool(args.mixup), cutmix=bool(args.cutmix),
+            images = x_batch[:, :3]
+            original = images.copy()
+            # Mix the scalar with the same weights as its sample. Photometric transforms see only RGB.
+            labels = np.column_stack((y_batch, x_batch[:, 3, 0, 0])) if args.learn_speed else y_batch
+            augment_chw_batch(images, labels, train_transform, mixup=bool(args.mixup), cutmix=bool(args.cutmix),
                               mix_seed=None if mix_seed is None else mix_seed + step)
-            dashboard.log_augmentation(step, original, x_batch, batch_size=batch)
+            if args.learn_speed:
+                y_batch[:] = labels[:, :2]
+                x_batch[:, 3] = labels[:, 2, None, None]
+            dashboard.log_augmentation(step, original, images, batch_size=batch)
+        if args.speed_jitter_mph:
+            jitter_speed_channel(x_batch, args.speed_jitter_mph, seed=seeds["augment"][rank], step=step)
         x_var.value = x_batch
         y_var.value = y_batch
         return y_batch
 
     initial_validation = (plan.resume_meta or {}).get("initial_validation")
     if args.initial_validation and global_step == 0 and initial_validation is None:
-        initial_loss, initial_angle, initial_count = validation_loss(-1)
+        initial_loss, initial_angle, initial_speed, initial_count = validation_loss(-1)
         initial_validation = {"step": 0, "val_loss": initial_loss, "val_angle_mae": initial_angle, "samples": initial_count}
+        if args.learn_speed:
+            initial_validation["val_target_speed_mae_mph"] = initial_speed
     if lead and args.state_every and plan.resume_meta is None and global_step == 0:
         # A too-large lr can blow up on the very first update: the initial weights are a rollback target too.
         save_state(plan.start_epoch, epoch_complete=False, samples=0, wall_s=0.0)
@@ -1579,8 +1647,8 @@ def _train_rank(plan: TrainPlan, rank, sync, device, profiler) -> dict:
                 train_step_ms=train_elapsed_ms,
                 step_time_ms=step_elapsed_ms,
                 batch_size=plan.global_batch,
-                labels=y_batch,
-                task="regression",
+                labels=y_batch * [1., SPEED_SCALE_MPH] if args.learn_speed and dashboard.active else y_batch,
+                task="steering_speed" if args.learn_speed else "regression",
                 force=s == steps - 1,
                 epoch=ep + 1,
                 extra=phase_row,
@@ -1631,7 +1699,7 @@ def _train_rank(plan: TrainPlan, rank, sync, device, profiler) -> dict:
             last_epoch_train_s = epoch_train_s
             last_mean_loss = total_loss / count
             history.record_epoch(ep + 1, last_mean_loss)
-            validation, angle_mae, validation_count = validation_loss(ep)
+            validation, angle_mae, speed_mae, validation_count = validation_loss(ep)
             if not math.isfinite(last_mean_loss) or (validation is not None and not math.isfinite(validation)):
                 raise outcome.NonFiniteLossError(global_step, ep + 1, validation if validation is not None
                                                  else last_mean_loss)
@@ -1640,6 +1708,8 @@ def _train_rank(plan: TrainPlan, rank, sync, device, profiler) -> dict:
                            "freeze_stages": freeze_entry["freeze_stages"] if freeze_entry else 0,
                            "samples_per_sec": (count - (plan.resumed_loss_count if first_step else 0))
                            * plan.global_batch / epoch_train_s if epoch_train_s else None}
+            speed_metrics = {"val_target_speed_mae_mph": speed_mae} if args.learn_speed else {}
+            epoch_extra.update(speed_metrics)
             dashboard.log_epoch(
                 ep + 1,
                 loss=last_mean_loss,
@@ -1650,14 +1720,18 @@ def _train_rank(plan: TrainPlan, rank, sync, device, profiler) -> dict:
             )
             epochs_completed += 1
             validation_history.append({"epoch": ep + 1, "loss": last_mean_loss, "val_loss": validation,
-                                       "val_angle_mae": angle_mae})
+                                       "val_angle_mae": angle_mae, **speed_metrics})
             say(f"epoch {ep+1} mean loss: {last_mean_loss:.6f}")
             if validation is not None:
                 say(f"epoch {ep+1} val loss: {validation:.6f} val angle MAE: {angle_mae:.6f} "
                     f"({validation_count} samples)")
+                if speed_mae is not None:
+                    say(f"epoch {ep+1} val target speed MAE: {speed_mae:.3f} mph")
 
             # 每个 Worker 拿到相同的验证指标，所以最佳模型与早停的判断处处一致
-            if args.best_metric == "val_angle_mae" and angle_mae is not None:
+            if args.best_metric == "val_target_speed_mae_mph":
+                score_for_best = float(speed_mae)
+            elif args.best_metric == "val_angle_mae" and angle_mae is not None:
                 score_for_best = float(angle_mae)
             else:
                 score_for_best = float(validation if validation is not None else last_mean_loss)
@@ -1733,6 +1807,7 @@ def _train_rank(plan: TrainPlan, rank, sync, device, profiler) -> dict:
             "val_loss": finals.get("val_loss"), "val_angle_mae": finals.get("val_angle_mae"),
             "best_val_angle_mae": min(maes) if maes else None,
             "val_angle_mae_at_best": at_best.get("val_angle_mae") if at_best else None,
+            **({"val_target_speed_mae_mph": (at_best or finals).get("val_target_speed_mae_mph")} if args.learn_speed else {}),
             "epochs": validation_history, "initial_validation": initial_validation,
             "memory": memory, "device": device, "transfer": transfer,
             "loss_scaling": opt.loss_scaler.state_dict() if opt.loss_scaler else None,
@@ -1859,9 +1934,11 @@ def _result(args, plan: TrainPlan | None, summary: dict, *, started_unix_s: floa
                                                        "bn_unfreeze", "feature_cache", "lora_rank", "lora_alpha",
                                                        "roi_crop", "lr_schedule", "warmup_epochs", "min_lr",
                                                        "loss", "huber_delta", "angle_weight", "throttle_weight",
-                                                       "turn_weight", "best_metric", "augment_preset")},
+                                                       "turn_weight", "best_metric", "augment_preset", "learn_speed",
+                                                       "speed_jitter_mph")},
         "metrics": {"val_angle_mae": at_best if at_best is not None else final, "val_angle_mae_final": final,
                     "best_val_angle_mae": summary.get("best_val_angle_mae"), "val_loss": summary.get("val_loss"),
+                    **({"val_target_speed_mae_mph": summary.get("val_target_speed_mae_mph")} if args.learn_speed else {}),
                     "best_loss": summary.get("best_loss"), "last_train_loss": summary.get("last_mean_loss"),
                     "best_epoch": summary.get("best_epoch"), "best_metric": args.best_metric},
         "epochs": summary.get("epochs", []),
@@ -2025,6 +2102,8 @@ def _export_onnx(args, plan: TrainPlan) -> None:
         print(f"已导出 ONNX: {onnx_path} ({batch_desc})")
         return
     roi_kwargs = {"roi_crop": plan.roi_crop} if plan.roi_crop is not None else {}
+    if plan.speed_range_mph:
+        roi_kwargs["speed_range_mph"] = plan.speed_range_mph
     if dynamic_batch:
         roi_kwargs["dynamic_batch"] = True
     export_resnet_onnx(

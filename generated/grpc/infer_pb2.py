@@ -24,7 +24,7 @@ _sym_db = _symbol_database.Default()
 
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x0binfer.proto\x12\x07myflows\"T\n\x0ePredictRequest\x12\x11\n\timage_rgb\x18\x01 \x01(\x0c\x12\r\n\x05width\x18\x02 \x01(\x05\x12\x0e\n\x06height\x18\x03 \x01(\x05\x12\x10\n\x08\x63hannels\x18\x04 \x01(\x05\"6\n\x0fPredictResponse\x12\x0f\n\x07outputs\x18\x01 \x03(\x02\x12\x12\n\nmodel_type\x18\x02 \x01(\t2L\n\x0cInferService\x12<\n\x07Predict\x12\x17.myflows.PredictRequest\x1a\x18.myflows.PredictResponseb\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x0binfer.proto\x12\x07myflows\"z\n\x0ePredictRequest\x12\x11\n\timage_rgb\x18\x01 \x01(\x0c\x12\r\n\x05width\x18\x02 \x01(\x05\x12\x0e\n\x06height\x18\x03 \x01(\x05\x12\x10\n\x08\x63hannels\x18\x04 \x01(\x05\x12\x16\n\tspeed_mph\x18\x05 \x01(\x02H\x00\x88\x01\x01\x42\x0c\n\n_speed_mph\"O\n\x0fPredictResponse\x12\x0f\n\x07outputs\x18\x01 \x03(\x02\x12\x12\n\nmodel_type\x18\x02 \x01(\t\x12\x17\n\x0fspeed_range_mph\x18\x03 \x03(\x02\x32L\n\x0cInferService\x12<\n\x07Predict\x12\x17.myflows.PredictRequest\x1a\x18.myflows.PredictResponseb\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -32,9 +32,9 @@ _builder.BuildTopDescriptorsAndMessages(DESCRIPTOR, 'infer_pb2', _globals)
 if not _descriptor._USE_C_DESCRIPTORS:
   DESCRIPTOR._loaded_options = None
   _globals['_PREDICTREQUEST']._serialized_start=24
-  _globals['_PREDICTREQUEST']._serialized_end=108
-  _globals['_PREDICTRESPONSE']._serialized_start=110
-  _globals['_PREDICTRESPONSE']._serialized_end=164
-  _globals['_INFERSERVICE']._serialized_start=166
-  _globals['_INFERSERVICE']._serialized_end=242
+  _globals['_PREDICTREQUEST']._serialized_end=146
+  _globals['_PREDICTRESPONSE']._serialized_start=148
+  _globals['_PREDICTRESPONSE']._serialized_end=227
+  _globals['_INFERSERVICE']._serialized_start=229
+  _globals['_INFERSERVICE']._serialized_end=305
 # @@protoc_insertion_point(module_scope)

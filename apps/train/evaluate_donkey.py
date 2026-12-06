@@ -24,7 +24,7 @@ from pathlib import Path
 import numpy as np
 
 from apps.common.gpu_lock import GpuLock
-from apps.common.image_preprocess import crop_rgb, parse_roi_crop
+from apps.common.image_preprocess import crop_rgb, parse_roi_crop, SPEED_SCALE_MPH
 from apps.common.splits import select_split
 from apps.console.presets import single_cli_args
 from apps.train import train_myflows_donkey as train
@@ -60,8 +60,8 @@ def evaluate(item: dict, split: str) -> dict:
                                                                    load_pretrained=False)
     ms.load_checkpoint([model], None, str(item["checkpoint"]))
     model.eval()
-    samples = [(str(data_dir / rel), angle, throttle, w, h, args.dtype, roi_crop) for rel, angle, throttle in rows]
-    squared = angle_abs = 0.0
+    samples = train.pack_samples(rows, data_dir, w, h, args.dtype, roi_crop)
+    squared = angle_abs = speed_abs = 0.0
     count = 0
     for x_items, y_items in MultiprocessDataLoader(samples, batch, num_workers=0, shuffle=False,
                                                    load_fn=train._load_training_sample):
@@ -75,10 +75,12 @@ def evaluate(item: dict, split: str) -> dict:
         target = y_batch[:real].astype(np.float64)
         squared += float(np.sum((pred - target) ** 2)) / 2.0
         angle_abs += float(np.sum(np.abs(pred[:, 0] - target[:, 0])))
+        if args.learn_speed:
+            speed_abs += float(np.sum(np.abs(pred[:, 1] - target[:, 1]))) * SPEED_SCALE_MPH
         count += real
     return {"key": item["key"], "split": split, "samples": count, "loss": squared / count,
             "angle_mae": angle_abs / count, "checkpoint": str(item["checkpoint"]), "device": device,
-            "conv_backend": conv_backend}
+            "conv_backend": conv_backend, **({"target_speed_mae_mph": speed_abs / count} if args.learn_speed else {})}
 
 
 def main(argv=None) -> int:

@@ -8,7 +8,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from apps.common.image_preprocess import crop_rgb, format_roi_crop, parse_roi_crop
+from apps.common.image_preprocess import SPEED_SCALE_KEY, crop_rgb, format_roi_crop, parse_roi_crop, with_speed_channel
 from apps.serve.schema import format_prediction_dict
 from tools.device_runtime import create_ort_inference_session, print_ort_device
 
@@ -36,6 +36,14 @@ class OnnxPredictor:
     self.providers = list(providers)
     print_ort_device(providers, device)
     meta = self.session.get_modelmeta().custom_metadata_map or {}
+    self.speed_range_mph = None
+    self.speed_scale = None
+    if SPEED_SCALE_KEY in meta:
+      self.speed_scale = float(meta[SPEED_SCALE_KEY])
+      lo, hi = float(meta["myflows.min_target_mph"]), float(meta["myflows.max_target_mph"])
+      if not (np.isfinite([lo, hi, self.speed_scale]).all() and 0 < lo < hi and self.speed_scale > 0):
+        raise ValueError("invalid speed-control metadata in ONNX model")
+      self.speed_range_mph = (lo, hi)
     if roi_crop is not None:
       self.roi_crop = parse_roi_crop(roi_crop)
     else:
@@ -50,16 +58,17 @@ class OnnxPredictor:
     if self.input_dtype is None:
       raise ValueError(f"unsupported ONNX image input type: {image_input.type}")
     batch, channels, height, width = self.input_shape
-    if isinstance(channels, int) and channels != 3:
-      raise ValueError(f"the ONNX image input must have 3 RGB channels (got {channels})")
+    expected_channels = 4 if self.speed_range_mph else 3
+    if isinstance(channels, int) and channels != expected_channels:
+      raise ValueError(f"the ONNX image input must have {expected_channels} channels (got {channels})")
     self.image_w = width if isinstance(width, int) else int(image_w)
     self.image_h = height if isinstance(height, int) else int(image_h)
     self.batch_size = batch if isinstance(batch, int) else 1
     if min(self.batch_size, self.image_w, self.image_h) < 1:
       raise ValueError("the ONNX image input must have positive batch and spatial sizes")
-    self.model_type = str(model_type)
+    self.model_type = "steering_speed" if self.speed_range_mph else str(model_type)
 
-  def prepare_input(self, rgb: np.ndarray) -> np.ndarray:
+  def prepare_input(self, rgb: np.ndarray, speed_mph: float | None = None) -> np.ndarray:
     if rgb.ndim != 3 or rgb.shape[2] != 3 or min(rgb.shape[:2]) < 1:
       raise ValueError("expected a non-empty HxWx3 RGB image")
     if self.roi_crop is not None:
@@ -68,12 +77,14 @@ class OnnxPredictor:
       rgb = cv2.resize(rgb, (self.image_w, self.image_h))
     x = rgb.astype(self.input_dtype) / 255.0
     x = np.transpose(x, (2, 0, 1))[np.newaxis, ...]
+    if self.speed_range_mph:
+      x = with_speed_channel(x, speed_mph, self.speed_scale)
     if self.batch_size > 1:
       x = np.repeat(x, self.batch_size, axis=0)
     return x
 
-  def predict(self, rgb: np.ndarray) -> np.ndarray:
-    x = self.prepare_input(rgb)
+  def predict(self, rgb: np.ndarray, speed_mph: float | None = None) -> np.ndarray:
+    x = self.prepare_input(rgb, speed_mph)
     out = np.asarray(self.session.run(None, {self.input_name: x})[0])
     if self.batch_size > 1:
       if out.ndim == 0 or out.shape[0] != self.batch_size:
@@ -82,10 +93,18 @@ class OnnxPredictor:
     prediction = out.reshape(-1)
     if not prediction.size or not np.isfinite(prediction).all():
       raise RuntimeError("the ONNX model returned an empty or non-finite prediction")
+    if self.speed_range_mph:
+      if prediction.size != 2:
+        raise ValueError("speed-conditioned model must output steering and target speed")
+      prediction = prediction.copy()
+      prediction[1] *= self.speed_scale
     return prediction
 
   def format_prediction(self, outputs: np.ndarray) -> dict:
-    return format_prediction_dict(np.asarray(outputs, dtype=np.float32), self.model_type)
+    result = format_prediction_dict(np.asarray(outputs, dtype=np.float32), self.model_type)
+    if self.speed_range_mph:
+      result["speed_range_mph"] = list(self.speed_range_mph)
+    return result
 
   def info(self) -> dict:
     return {
@@ -98,4 +117,5 @@ class OnnxPredictor:
         "providers": list(self.providers),
         "device": self.device,
         "roi_crop": format_roi_crop(self.roi_crop),
+        **({"speed_range_mph": list(self.speed_range_mph)} if self.speed_range_mph else {}),
     }

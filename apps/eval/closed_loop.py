@@ -103,6 +103,10 @@ def episode(stream, predict, scenario, rules, log, *, model_id, clock=time.perf_
     simulator does not report; without it the throttle is fixed and the telemetry is taken as it comes."""
     if scenario.get("start") != "simulator_default":
         raise ValueError("this simulator interface supports its default reset position only")
+    model_speed = scenario.get("speed_control") == "model"
+    uses_speed_input = not callable(predict)
+    if model_speed and (monitor is None or not uses_speed_input):
+        raise ValueError("model speed control requires Udacity and a speed-conditioned predictor")
     metrics = EpisodeMetrics(rules)
     observation, initial = stream.reset(seed=int(scenario["seed"]))
     metrics.position(initial.get("pos"))
@@ -114,7 +118,20 @@ def episode(stream, predict, scenario, rules, log, *, model_id, clock=time.perf_
     try:
         while clock() - start < scenario["duration_s"]:
             begin = time.perf_counter()
-            steering = finite(predict(observation))
+            target = None
+            if uses_speed_input:
+                measured = finite(info.get("speed"))
+                if measured is None:
+                    raise ValueError("the model requires measured speed in mph")
+                angle, requested = predict.predict(observation, measured)
+                steering = finite(angle)
+                if model_speed:
+                    if finite(requested) is None:
+                        raise ValueError("model returned nonfinite target speed")
+                    target = float(np.clip(requested, *predict.speed_range_mph))
+                    monitor.hold.set_target(target, measured)
+            else:
+                steering = finite(predict(observation))
             latency_ms = (time.perf_counter() - begin) * 1000
             if steering is None:
                 raise ValueError("model returned nonfinite steering")
@@ -129,6 +146,9 @@ def episode(stream, predict, scenario, rules, log, *, model_id, clock=time.perf_
                                                     "total_nodes", "simulation_time", "observed_steering", "observed_throttle")}
             row.update(schema_version=1, model=model_id, scenario=scenario["id"], seed=scenario["seed"],
                        elapsed_s=clock() - start, steering=steering, throttle=throttle, inference_ms=latency_ms)
+            if model_speed:
+                row.update(input_speed_mph=measured, predicted_target_mph=float(requested),
+                           bounded_target_mph=target, target_speed_mph=monitor.hold.target)
             if monitor is not None:
                 row["odometer"] = frame.get("odometer")
                 row["cte_eligible"] = frame.get("cte_eligible", True)
@@ -149,8 +169,12 @@ def episode(stream, predict, scenario, rules, log, *, model_id, clock=time.perf_
         elapsed = clock() - start
     finally:
         stream.brake()
-    return {"schema_version": 1, "model": model_id, "scenario": scenario["id"], "seed": scenario["seed"],
-            **({"target_speed_mph": monitor.hold.target} if monitor is not None else {}),
+    speed_summary = {"target_speed_mph": monitor.hold.target} if monitor is not None else {}
+    if model_speed:
+        speed_summary.update(target_speed_mph=None, speed_control="model", speed_range_mph=predict.speed_range_mph)
+        if hasattr(monitor.hold, "controller"):
+            speed_summary["speed_controller"] = monitor.hold.controller
+    return {"schema_version": 1, "model": model_id, "scenario": scenario["id"], "seed": scenario["seed"], **speed_summary,
             "start": initial.get("pos"), **metrics.summary(elapsed, reason)}
 
 
@@ -158,7 +182,8 @@ def model_predictor(item, device):
     if item.get("endpoint"):
         from apps.serve.remote import remote_predictor
 
-        return remote_predictor(item["endpoint"])
+        mode = item.get("speed_control")
+        return remote_predictor(item["endpoint"], model_speed=mode == "model", send_speed=mode == "fixed")
     path = (ROOT / item["path"]).resolve()
     config = item.get("config")
     config = json.loads((ROOT / config).read_text(encoding="utf-8")) if config else None
@@ -167,11 +192,15 @@ def model_predictor(item, device):
         from apps.serve.onnx_predictor import OnnxPredictor
 
         predictor = OnnxPredictor(path, width, height, device=device)
+        if predictor.speed_range_mph:
+            return predictor
         return lambda frame: float(predictor.predict(frame)[0])
     from mycar.myflows_pilot import MyFlowsResNet18Pilot
 
     pilot = MyFlowsResNet18Pilot(path, image_w=width, image_h=height, device=device, fixed_throttle=FIXED_THROTTLE,
                                  max_throttle=FIXED_THROTTLE, training_config=config, prefer_onnx=False)
+    if pilot.speed_range_mph:
+        return pilot
     return lambda frame: pilot.run(frame)[0]
 
 
@@ -288,6 +317,9 @@ def main(argv=None):
     models = json.loads((ROOT / args.models).read_text(encoding="utf-8"))
     protocol = json.loads((ROOT / args.scenarios).read_text(encoding="utf-8"))
     scenarios, rules = protocol["scenarios"], protocol["rules"]
+    if protocol.get("speed_control") == "model":
+        for scenario in scenarios:
+            scenario.setdefault("speed_control", "model")
     try:
         environment = environments.for_protocol(protocol)
     except ValueError as exc:
@@ -322,7 +354,12 @@ def main(argv=None):
             environment.session(out, executable=args.sim, port=args.port) as (stream, metadata):
         manifest["session"] = metadata
         write_json(out / "manifest.json", manifest)
-        predictors = [model_predictor(m, args.device) for m in models]
+        predictors = []
+        for item in models:
+            if item.get("endpoint") and isinstance(environment, environments.UdacityEnvironment):
+                mode = "fixed" if environment.speed_control == "fixed" else "model"
+                item = {**item, "speed_control": mode}
+            predictors.append(model_predictor(item, args.device))
         with (out / "frames.jsonl").open("w", encoding="utf-8", buffering=1) as frames, (out / "episodes.jsonl").open("w", encoding="utf-8", buffering=1) as log:
             for index, scenario in enumerate(scenarios):
                 for offset in range(len(models)):

@@ -82,9 +82,10 @@ class UdacityMonitor:
         self.reset({}, 0.)
 
     def reset(self, scenario: dict, now: float) -> None:
-        from apps.collect.policy import SpeedHold
+        from apps.collect.policy import DrivingSpeedHold, SpeedHold
 
-        self.hold = SpeedHold(float(scenario.get("speed_mph") or self.default_speed))
+        speed = float(scenario.get("speed_mph") or self.default_speed)
+        self.hold = DrivingSpeedHold(speed) if scenario.get("speed_control") == "model" else SpeedHold(speed)
         self.finder.reset()
         self.start = self.previous = float(now)
         self.odometer = 0.
@@ -128,6 +129,11 @@ class UdacityEnvironment:
         if not self.fake and self.track not in UDACITY_TRACKS:
             raise ValueError(f"未知的 Udacity 赛道：{self.name}")
         self.title = "Udacity 模拟器配对闭环评估"
+        default_control = protocol.get("speed_control", "fixed")
+        modes = {s.get("speed_control", default_control) for s in protocol.get("scenarios", [])} or {default_control}
+        if not modes.issubset({"model", "fixed"}):
+            raise ValueError("speed_control must be fixed or model")
+        self.speed_control = next(iter(modes)) if len(modes) == 1 else "mixed"
         self.speed_mph = float(protocol.get("target_speed_mph") or 12.)
         rules = protocol.get("rules") or {}
         self.stuck_s, self.lost_frames = float(rules.get("stuck_s", 4.)), int(rules.get("lost_frames", 30))
@@ -154,11 +160,14 @@ class UdacityEnvironment:
         return UdacityMonitor(speed_mph=self.speed_mph, stuck_s=self.stuck_s, lost_frames=self.lost_frames)
 
     def describe(self) -> dict:
-        return {"fixed_throttle": None, "target_speed_mph": self.speed_mph, "cte_source": self.cte_source,
-                "distance_unit": self.distance_unit}
+        return {"fixed_throttle": None, "target_speed_mph": self.speed_mph if self.speed_control == "fixed" else None,
+                "cte_source": self.cte_source, "distance_unit": self.distance_unit,
+                **({"speed_control": self.speed_control} if self.speed_control != "fixed" else {})}
 
     def intro(self) -> str:
-        return (f"每个场景从场景重启后的起点出发，保持各自的目标速度（默认 {self.speed_mph:g} mph），使用相同的终止规则和时限。"
+        speed = {"model": "跟踪模型逐帧预测的目标速度", "mixed": "按场景配置使用固定车速或模型预测的目标速度",
+                 "fixed": f"保持各自的目标速度（默认 {self.speed_mph:g} mph）"}[self.speed_control]
+        return (f"每个场景从场景重启后的起点出发，{speed}，使用相同的终止规则和时限。"
                 "模型顺序按场景轮换。模拟器不回传位置、CTE 和碰撞：距离由速度积分得到（米）；"
                 "表中的 CTE 是由前视图像估计的横向位置（0 在起步时确定的行驶线上，+1 为右边缘，−1 为向左同样远），不是模拟器真值；"
                 "失败指车速持续为零（卡住）或图像中连续找不到路面（丢路）。")

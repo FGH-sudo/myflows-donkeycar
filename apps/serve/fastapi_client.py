@@ -38,18 +38,19 @@ class FastApiInferenceClient:
   def metrics(self) -> dict:
     return self._get_json("/metrics")
 
-  def predict_image(self, image_path: str | Path) -> PredictionResult:
+  def predict_image(self, image_path: str | Path, *, speed_mph: float | None = None) -> PredictionResult:
     path = Path(image_path)
     if not path.exists():
       raise FileNotFoundError(path)
     content_type = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
-    return self.predict_bytes(path.read_bytes(), filename=path.name, content_type=content_type)
+    return self.predict_bytes(path.read_bytes(), filename=path.name, content_type=content_type, speed_mph=speed_mph)
 
   def predict_bytes(
       self,
       image_bytes: bytes,
       filename: str = "image.jpg",
       content_type: str = "image/jpeg",
+      speed_mph: float | None = None,
   ) -> PredictionResult:
     if not image_bytes:
       raise ValueError("image_bytes is empty")
@@ -64,15 +65,22 @@ class FastApiInferenceClient:
         b"",
     ])
     req = request.Request(
-        f"{self.base_url}/predict",
+        f"{self.base_url}/predict" + (f"?speed_mph={float(speed_mph)}" if speed_mph is not None else ""),
         data=body,
         headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
         method="POST",
     )
     return PredictionResult.from_response(self._open_json(req))
 
-  def predict_json(self, image_b64: str, width: int = 160, height: int = 120) -> PredictionResult:
-    payload = json.dumps({"image_b64": image_b64, "width": int(width), "height": int(height)}).encode("utf-8")
+  def predict_json(self, image_b64: str, width: int | None = None, height: int | None = None,
+                   *, speed_mph: float | None = None) -> PredictionResult:
+    """Use the encoded camera dimensions for the model's crop unless a resize is requested."""
+    values = {"image_b64": image_b64}
+    if width is not None or height is not None:
+      values.update(width=160 if width is None else int(width), height=120 if height is None else int(height))
+    if speed_mph is not None:
+      values["speed_mph"] = float(speed_mph)
+    payload = json.dumps(values, allow_nan=False).encode("utf-8")
     req = request.Request(
         f"{self.base_url}/predict_json",
         data=payload,

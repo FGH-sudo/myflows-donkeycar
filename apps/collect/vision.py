@@ -48,6 +48,7 @@ class RoadView:
     width: float | None = None  # lane width implied by the reference distance, pixels per row below the horizon
     runs: list = field(default_factory=list)  # (row, left, right, left seen, right seen) of every scan line
     model: tuple | None = None  # (c0, c2, c1 left, c1 right)
+    preview: float | None = None  # line farther ahead than the steering look-ahead, for planning speed
 
 
 @dataclass
@@ -455,6 +456,7 @@ class RoadFinder:
 
         near_depth = float(bottom - 1 - s.horizon)
         far_depth = float(top - s.horizon) + s.look_ahead * (bottom - 1 - top)
+        preview_depth = float(top - s.horizon) + .5 * s.look_ahead * (bottom - 1 - top)
         near, far = centre(near_depth), centre(far_depth)
         if self.smooth_near is None:
             self.smooth_near, self.smooth_far = near, far
@@ -464,7 +466,7 @@ class RoadFinder:
         return RoadView(found=True, near=float(self.smooth_near), far=float(self.smooth_far),
                         lateral=float(np.clip(-line / self.reference, -2., 2.)), heading=float(c0 / half - 1),
                         curvature=float(c2 / far_depth), rows=sum(kept), width=float(2 * self.reference), runs=runs,
-                        model=(c0, c2, left, right))
+                        model=(c0, c2, left, right), preview=float(centre(preview_depth)))
 
 
 class VisionExpert:

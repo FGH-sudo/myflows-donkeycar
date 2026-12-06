@@ -115,6 +115,11 @@ def read_donkey_catalog(
         print(f"[data] catalog 中跳过无效记录数: {bad}")
 
 
+def _check_collection_finished(data_dir: Path) -> None:
+    if read_meta(data_dir).get("status") == "collecting":
+        raise DatasetError("数据集正在采集，请等待完成或先用 --resume 恢复采集")
+
+
 def load_donkey_index(
     data_dir: Path,
     fixed_throttle: float,
@@ -125,8 +130,7 @@ def load_donkey_index(
     """返回 (图片相对 data_dir 的路径, angle, throttle)，优先读 catalog，失败则解析文件名。"""
     data_dir = Path(data_dir)
 
-    if read_meta(data_dir).get("status") == "collecting":
-        raise ValueError("数据集正在采集，请等待完成或先用 --resume 恢复采集")
+    _check_collection_finished(data_dir)
     if catalog_name:
         catalog_path = data_dir / catalog_name
         if catalog_path.is_file():
@@ -139,4 +143,21 @@ def load_donkey_index(
 
     rows = load_generated_road_images_index(data_dir, fixed_throttle, angle_scale)
     print(f"[data] source=images samples={len(rows)}")
+    return rows
+
+
+def load_speed_index(data_dir: Path, catalog_name: str, angle_scale: float = 1.):
+    """Rows contain image, steering label, normalized expert target, and *observed* speed in mph."""
+    from .image_preprocess import SPEED_SCALE_MPH
+
+    directory = Path(data_dir)
+    _check_collection_finished(directory)
+    if not catalog_name or not (directory / catalog_name).is_file():
+        raise DatasetError("变速训练需要含实测车速与专家目标速度的采集 catalog")
+    rows = []
+    for record, (rel, angle, _) in read_donkey_catalog(directory, directory / catalog_name, 0., angle_scale, strict=True):
+        speed, target = record.get("sim/speed"), record.get("collect/target_speed_mph")
+        if any(type(v) not in (int, float) or not math.isfinite(v) for v in (speed, target)) or target <= 0:
+            raise DatasetError(f"{rel} 缺少有效的实测车速或专家目标速度，请使用 --speed-range 采集的数据")
+        rows.append((rel, angle, target / SPEED_SCALE_MPH, float(speed)))
     return rows

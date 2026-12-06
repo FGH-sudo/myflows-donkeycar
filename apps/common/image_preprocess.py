@@ -9,6 +9,18 @@ import cv2
 import numpy as np
 
 
+# Units for the optional fourth (telemetry) channel and the longitudinal regression target.
+SPEED_SCALE_MPH = 30.0
+SPEED_SCALE_KEY = "myflows.speed_scale_mph"
+
+
+def with_speed_channel(rgb_chw: np.ndarray, speed_mph: float, scale: float = SPEED_SCALE_MPH) -> np.ndarray:
+    if speed_mph is None or not np.isfinite(speed_mph) or not np.isfinite(scale) or scale <= 0:
+        raise ValueError("a speed-conditioned model needs finite measured speed in mph and a positive scale")
+    plane = np.full_like(rgb_chw[..., :1, :, :], float(speed_mph) / scale)
+    return np.concatenate((rgb_chw, plane), axis=-3)
+
+
 def parse_roi_crop(spec: str | tuple[int, ...] | list[int] | None) -> tuple[int, int, int, int] | None:
     """解析 ROI 边距裁剪配置：None 或 TOP,BOTTOM[,LEFT,RIGHT] -> (top, bottom, left, right) | None。"""
     if spec is None:

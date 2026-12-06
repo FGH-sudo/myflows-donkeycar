@@ -77,6 +77,13 @@ class SpeedHold:
         self.integral = 0.
         self.at = None
 
+    def set_target(self, target: float, measured: float) -> None:
+        if not math.isfinite(target) or target <= 0 or not math.isfinite(measured):
+            raise ValueError("speed target must be finite and positive and measured speed must be finite")
+        if target < self.target and measured > target:
+            self.integral = min(0., self.integral)
+        self.target = float(target)
+
     def __call__(self, speed: float, now: float) -> float:
         if not math.isfinite(speed) or not math.isfinite(now):
             raise ValueError("speed and clock must be finite")
@@ -86,6 +93,110 @@ class SpeedHold:
             self.integral = clip(self.integral + error * max(0., min(.5, now - self.at)), -20., 20.)
         self.at = float(now)
         return clip(self.kp * error + self.ki * self.integral, -self.limit, self.limit)
+
+
+class DrivingSpeedHold:
+    """Track changing speed requests with a slew-limited setpoint and a damped, bounded pedal command."""
+
+    controller = "preview_pi_v2"
+    accel_mph_s = 2.6
+    brake_mph_s = 3.2
+    pedal_rise_s = .85
+    pedal_fall_s = 1.3
+
+    def __init__(self, target: float):
+        if finite(target) is None or target <= 0:
+            raise ValueError("initial speed target must be finite and positive")
+        self.initial = float(target)
+        self.reset()
+
+    def reset(self) -> None:
+        self.requested = self.target = self.initial
+        self.at = self.previous_speed = None
+        self.acceleration = self.trim = self.pedal = 0.
+
+    def set_target(self, target: float, measured: float) -> None:
+        if finite(target) is None or target <= 0 or finite(measured) is None:
+            raise ValueError("speed target must be positive and speed telemetry must be finite")
+        self.requested = float(target)
+
+    def __call__(self, speed: float, now: float) -> float:
+        if not math.isfinite(speed) or not math.isfinite(now):
+            raise ValueError("speed and clock must be finite")
+        if self.at is None:
+            self.at, self.previous_speed = now, speed
+            self.target = max(0., min(speed, self.requested))
+            return self.pedal
+        if now < self.at:
+            raise ValueError("speed controller clock moved backwards")
+        elapsed = now - self.at
+        if elapsed == 0:
+            return self.pedal
+        dt = min(elapsed, .25)
+        change = (self.requested - self.target) * -math.expm1(-dt / .32)
+        self.target += clip(change, -self.brake_mph_s * dt, self.accel_mph_s * dt)
+        acceleration = clip((speed - self.previous_speed) / elapsed, -25., 25.)
+        self.acceleration += -math.expm1(-dt / .35) * (acceleration - self.acceleration)
+        self.at, self.previous_speed = now, speed
+        error = self.target - speed
+        # Near steady speed the Lake car needs about .009 pedal per mph. The bounded trim
+        # compensates for grade; it cannot build up through a prolonged acceleration or brake.
+        proposed_trim = clip(self.trim + .032 * error * dt, -.16, .16)
+        raw = .009 * self.target + .14 * error - .045 * self.acceleration + proposed_trim
+        pedal = self.pedal + clip(clip(raw) - self.pedal, -self.pedal_fall_s * dt, self.pedal_rise_s * dt)
+        if error * (raw - pedal) <= 0.:
+            self.trim = proposed_trim
+        self.pedal = pedal
+        return pedal
+
+
+class CornerSpeed:
+    """Choose an expert target in mph from the visible bend and lateral displacement."""
+
+    def __init__(self, minimum: float, maximum: float):
+        if not (math.isfinite(minimum) and math.isfinite(maximum) and 0 < minimum < maximum):
+            raise ValueError("speed range requires 0 < minimum < maximum (mph)")
+        self.minimum, self.maximum = float(minimum), float(maximum)
+        self.reset()
+
+    def reset(self) -> None:
+        self.at = self.edge = None
+        self.confidence = 0.
+        self.geometry = self.minimum
+
+    def target(self, view, *, width: int, steady: bool) -> float:
+        """Instantaneous geometric pace for a reliable view; use update for sequential driving."""
+        if not steady or not view.found:
+            return self.minimum
+        # Near/far line positions can differ on a straight when the car is parallel to a wall.
+        # Use orientation farther ahead, fitted curvature and material lateral displacement.
+        preview = view.far if view.preview is None else view.preview
+        bend = max(abs(view.far), .9 * abs(preview), 1.5 * abs(view.curvature) / (width / 2.))
+        weight = clip(max((bend - .045) / .32, (abs(view.lateral) - .14) / .51), 0., 1.)
+        return self.maximum - (self.maximum - self.minimum) * weight
+
+    def update(self, view, *, width: int, calibrated: bool, edge: int, now: float) -> float:
+        """A new boundary can earn confidence even when its offset differs from the start line's."""
+        if not math.isfinite(now) or self.at is not None and now < self.at:
+            raise ValueError("speed planner needs a finite monotonic clock")
+        elapsed = 0. if self.at is None else now - self.at
+        if elapsed > .4 or self.edge is not None and edge != self.edge:
+            self.confidence = min(self.confidence, .48)
+        self.at, self.edge = now, edge
+        dt = min(.25, elapsed)
+        if not calibrated:
+            self.confidence = 0.
+            self.geometry = self.minimum
+            return self.minimum
+        if view.found:
+            self.confidence = min(1., self.confidence + dt / .65)
+            geometry = self.target(view, width=width, steady=True)
+            lag = .16 if geometry < self.geometry else .35
+            self.geometry += -math.expm1(-dt / lag) * (geometry - self.geometry)
+        else:
+            self.confidence = max(0., self.confidence - dt / .5)
+        fraction = clip((self.confidence - .12) / .74, 0., 1.)
+        return min(self.geometry, self.minimum + fraction * (self.maximum - self.minimum))
 
 
 class Perturbation:

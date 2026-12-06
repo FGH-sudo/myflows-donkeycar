@@ -77,6 +77,8 @@ def merge(root: Path, name: str, sources: list[str]) -> dict:
                 fingerprints.add(fingerprint)
                 origin["content_sha256"] = fingerprint
             writer.meta["sources"] = origins
+            targets = [record.get("collect/target_speed_mph") for _, records in rows for record, _ in records]
+            writer.meta["variable_speed_targets"] = (all(t is not None for t in targets) and min(targets) < max(targets))
             result = writer.close(summary={"accepted": True, "frames_stored": writer.count,
                                            "episodes": len(episodes), "labels": label_summary(writer.angles)})
         staging.rename(out)

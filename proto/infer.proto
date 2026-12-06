@@ -12,9 +12,11 @@ message PredictRequest {
   int32 width = 2;
   int32 height = 3;
   int32 channels = 4;    // 默认 3
+  optional float speed_mph = 5; // 实测车速，供 Udacity 变速模型使用
 }
 
 message PredictResponse {
   repeated float outputs = 1;
-  string model_type = 2; // regression | classification
+  string model_type = 2; // regression | classification | steering_speed
+  repeated float speed_range_mph = 3; // 变速模型的训练目标上下限
 }

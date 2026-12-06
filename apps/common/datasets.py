@@ -107,8 +107,10 @@ def describe(repo_root: str | Path, data: str | None = None) -> dict:
     created = meta.get("created_unix_s")
     created = created if isinstance(created, (int, float)) and math.isfinite(created) else None
     summary = meta.get("summary") if isinstance(meta.get("summary"), dict) else {}
+    expert = meta.get("expert") if isinstance(meta.get("expert"), dict) else {}
     status = meta.get("status") if isinstance(meta.get("status"), str) else None
     return {"data": path, "id": dataset_key(path), "default": default, "frames": int(frames),
+            "variable_speed_targets": bool(meta.get("variable_speed_targets") or expert.get("speed_policy")),
             "ready": (directory / "images").is_dir() and frames > 0 and _unavailable_reason(meta) is None,
             "status": status, "accepted": summary.get("accepted") if isinstance(summary.get("accepted"), bool) else None,
             "environment": meta.get("environment") or ("donkey-generated-roads-v0" if default else None),

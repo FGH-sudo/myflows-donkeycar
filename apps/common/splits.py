@@ -385,10 +385,10 @@ def resolve_splits(
 
 
 def entries_hash(entries: Sequence[Any]) -> str:
-    """Fingerprint of a sample list ``(relative path, angle, throttle)``: checks that two runs trained or
-    validated on the same samples with the same labels."""
+    """Fingerprint ordered image paths, both control labels and any measured-speed input."""
 
     digest = hashlib.sha256()
-    for rel, angle, throttle in entries:
-        digest.update(f"{Path(rel).as_posix()}\t{float(angle):.9g}\t{float(throttle):.9g}\n".encode("utf-8"))
+    for rel, *values in entries:
+        fields = [Path(rel).as_posix(), *(f"{float(v):.9g}" for v in values)]
+        digest.update(("\t".join(fields) + "\n").encode("utf-8"))
     return digest.hexdigest()
