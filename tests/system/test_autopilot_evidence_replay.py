@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 import tempfile
 import unittest
 from pathlib import Path
@@ -18,7 +17,6 @@ from apps.autopilot.evidence import (
     load_attempt_verdict,
     make_evidence_ref,
     make_metric,
-    make_run_id,
     make_unknown,
     parse_run_id,
     validate_attempt_verdict,
@@ -26,7 +24,7 @@ from apps.autopilot.evidence import (
 from apps.autopilot.files import write_json
 from apps.autopilot.memory import CampaignStore, KnowledgeBase, snapshot_knowledge_base
 from apps.autopilot.provenance import data_hash, evaluator_fingerprint, image_content_digest
-from apps.autopilot.replay import enrich_event, read_evidence_slice, replay_attempt, replay_campaign, replay_trial
+from apps.autopilot.replay import read_evidence_slice, replay_attempt, replay_campaign, replay_trial
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RUNS_ROOT = REPO_ROOT / "runs" / "autopilot"
@@ -386,15 +384,92 @@ class AttemptVerdictContractTest(unittest.TestCase):
         self.assertFalse(rec_min["verification"]["ranking_eligible"])
 
 
+def _write_legacy_replay_fixture(root: Path) -> None:
+    """Retain the E3 loss trace, retry score and reboot signature in small legacy-format campaigns."""
+    losses = [
+        0.6013217568397522, 23255958., 164959.5, 6091.64404296875, 69238.7421875, 45392.75,
+        2149.413330078125, 3808.82177734375, 231579.78125, 80590.7578125, 18774.783203125,
+        13412.111328125, 5277.73388671875, 10943.095703125, 2067.0625, 2911.961669921875,
+        3016.0517578125, 1228.8055419921875, 1959.955810546875, 918.3917236328125,
+        2122.517822265625, 5818.7587890625, 819.9805297851562, 3562.421142578125, 2513.00927734375,
+        2065.892333984375, 854.3790893554688, 1623.8570556640625, 798.2857055664062, 422.9780578613281,
+    ]
+    for campaign, count, budget in (("e3-rollback-demo", 3, 6), ("formal-full-002", 13, 18), ("tpe-demo", 9, 10)):
+        directory = root / campaign
+        spec = _base_spec(campaign)
+        spec["budget"]["max_trials"] = budget
+        if campaign == "tpe-demo":
+            spec["strategy"]["name"] = "tpe"
+        split = {"val_hash": "fixture-val", "train_count": 80, "val_count": 20}
+        state = {"provenance": {"split": split}}
+        if campaign == "formal-full-002":
+            state["findings"] = {"gpu_idle:t001": {"kind": "gpu_idle", "trial_id": "t001",
+                                                   "retracted": "按当前在线规则重放该 trial 记录的 step 与 GPU 采样后不再出现"}}
+        write_json(directory / "campaign.json", {"spec": spec, "state": state})
+        for number in range(1, count + 1):
+            tid = f"t{number:03d}"
+            trial_dir = directory / "trials" / tid
+            params = {"lr": .001, "batch": 2, "seed": 1}
+            attempts = []
+            trial = {"trial_id": tid, "campaign_id": campaign, "phase": "baseline", "params": params,
+                     "status": "done", "attempts": attempts}
+            cause, overrides, score = "first", {}, .05
+            if campaign == "e3-rollback-demo" and tid == "t003":
+                first = trial_dir / "attempt-1"
+                _write_jsonl(first / "metrics.jsonl", [
+                    {"kind": "step", "step": step, "unix_s": float(step), "loss": loss}
+                    for step, loss in enumerate(losses, 1)
+                ])
+                write_json(first / "result.json", {"status": "stopped", "exit_code": 0})
+                stop = {"kind": "diverged", "step": 30, "since_step": 1, "message": "loss explosion"}
+                attempts.append({"attempt": 1, "cause": "first", "status": "failed", "returncode": 0,
+                                 "online_stop": stop, "failure": {**stop, "source": "online"}})
+                _write_jsonl(directory / "events.jsonl", [{"kind": "online_stop", "seq": 16, "trial_id": tid,
+                              "attempt": 1, "step": 30, "since_step": 1, "online_stop_kind": "diverged"}])
+                params["lr"] = 5.
+                trial["phase"] = "explore"
+                overrides = {"lr": .5, "resume_state": "trials/t003/attempt-1/states/step-000000000"}
+                trial["rollbacks"] = [{"failed_attempt": 1, "from_attempt": 1, "from_step": 0,
+                                       "lr_before": 5., "lr": .5, "kind": "diverged"}]
+                cause, score = "rollback", 0.5236128831282258
+            elif campaign == "formal-full-002" and tid == "t001":
+                # A platform crash leaves an attempt directory without a result.
+                (trial_dir / "attempt-1").mkdir(parents=True)
+                attempts.append({"attempt": 1, "cause": "first", "status": "failed",
+                                 "failure": {"kind": "crash", "message": "训练进程异常结束且没有 result.json：控制台重启时进程已不存在"}})
+                cause = "retry"
+            no = len(attempts) + 1
+            attempts.append({"attempt": no, "status": "succeeded", "returncode": 0, "cause": cause,
+                             "overrides": overrides})
+            write_json(trial_dir / "trial.json", trial)
+            run_dir = trial_dir / f"attempt-{no}"
+            _write_jsonl(run_dir / "metrics.jsonl", [{"kind": "step", "step": 1, "unix_s": 1., "loss": .5}])
+            (run_dir / "train.log").write_text("completed\n", encoding="utf8")
+            write_json(run_dir / "result.json", {"status": "succeeded", "exit_code": 0,
+                       "metrics": {"val_angle_mae": score, "val_loss": .004}, "data": {"val_hash": split["val_hash"]},
+                       "samples": {"train": 80, "val": 20, "trained": 80, "expected_trained": 80}})
+
+
 class LegacyArchiveReplayTest(unittest.TestCase):
-    """Read-only replay of real historical archives proving zero file mutation via SHA-256."""
+    """Check the same replay contract on tracked fixture inputs and optional local GPU archives."""
+
+    def test_portable_legacy_archive_replay(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_legacy_replay_fixture(root)
+            self._assert_replay_readonly_and_exact_t003_story(root)
 
     def test_real_archives_replay_readonly_and_exact_t003_story(self):
-        e3_dir = RUNS_ROOT / "e3-rollback-demo"
-        formal_dir = RUNS_ROOT / "formal-full-002"
-        tpe_dir = RUNS_ROOT / "tpe-demo"
-        for d in (e3_dir, formal_dir, tpe_dir):
-            self.assertTrue(d.is_dir(), f"expected historical archive at {d}")
+        missing = [name for name in ("e3-rollback-demo", "formal-full-002", "tpe-demo")
+                   if not (RUNS_ROOT / name).is_dir()]
+        if missing:
+            self.skipTest(f"optional local GPU archives unavailable: {', '.join(missing)}")
+        self._assert_replay_readonly_and_exact_t003_story(RUNS_ROOT)
+
+    def _assert_replay_readonly_and_exact_t003_story(self, root):
+        e3_dir = root / "e3-rollback-demo"
+        formal_dir = root / "formal-full-002"
+        tpe_dir = root / "tpe-demo"
 
         before_e3 = _snapshot_tree_hashes(e3_dir)
         before_formal = _snapshot_tree_hashes(formal_dir)
@@ -508,6 +583,8 @@ class LegacyArchiveReplayTest(unittest.TestCase):
         self.assertIn("result.json", {u["field"] for u in fa1["unknowns"]})
         self.assertEqual(fa2["decision"]["verdict"], "pass")
         self.assertTrue(fa2["verification"]["ranking_eligible"])
+        self.assertTrue(any(f.get("kind") == "gpu_idle" and f.get("retracted")
+                            for f in fa2["historical_vs_replayed"]["historical_findings"]))
 
         # 3. Replay tpe-demo
         tpe_view = replay_campaign(tpe_dir)
